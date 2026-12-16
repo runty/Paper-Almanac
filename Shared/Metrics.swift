@@ -18,8 +18,6 @@ nonisolated enum Metrics {
     static let blockTopPad: CGFloat = 26
     static let windowW: CGFloat = 480
     static let windowH: CGFloat = 690
-    /// Minimum tension for a tear when the Metal renderer is bypassed.
-    static let tearThreshold: CGFloat = 118
     /// Fraction of the page (from the bottom) that responds to the tear gesture —
     /// everything below the binding; the binding and exposed backing board move the Mac window.
     static let tearZone: CGFloat = 0.93

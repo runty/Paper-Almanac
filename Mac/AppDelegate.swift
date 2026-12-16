@@ -60,15 +60,13 @@ private enum CalendarSize: Int, CaseIterable {
         entry.submenu = makeMenu()
         NSApp.mainMenu = main
         let center = NotificationCenter.default
-        for name in [Notification.Name.NSCalendarDayChanged, NSApplication.didBecomeActiveNotification] {
-            center.addObserver(self, selector: #selector(refresh), name: name, object: nil)
-        }
-        for name in [Notification.Name.NSSystemTimeZoneDidChange, .NSSystemClockDidChange] {
-            center.addObserver(self, selector: #selector(clockChanged), name: name, object: nil)
+        for name in [Notification.Name.NSCalendarDayChanged, NSApplication.didBecomeActiveNotification,
+                     .NSSystemTimeZoneDidChange, .NSSystemClockDidChange] {
+            center.addObserver(self, selector: #selector(handleRefreshNotification(_:)), name: name, object: nil)
         }
         let workspace = NSWorkspace.shared.notificationCenter
-        workspace.addObserver(self, selector: #selector(refresh), name: NSWorkspace.didWakeNotification, object: nil)
-        workspace.addObserver(self, selector: #selector(updatePadVisibility), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(handleRefreshNotification(_:)), name: NSWorkspace.didWakeNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(activeSpaceChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         let visibilityTimer = Timer(timeInterval: 0.5, target: self, selector: #selector(updatePadVisibility),
                                     userInfo: nil, repeats: true)
         visibilityTimer.tolerance = 0.1
@@ -198,15 +196,21 @@ private enum CalendarSize: Int, CaseIterable {
         button.toolTip = title
     }
 
-    @objc private func refresh() {
-        MoonLocation.shared.refresh()
-        store.refreshToday()
-        updateMenuBarDate()
+    // NotificationCenter selectors run on the posting thread, including the system's midnight queue.
+    @objc nonisolated private func handleRefreshNotification(_ notification: Notification) {
+        let clockChanged = notification.name == .NSSystemTimeZoneDidChange || notification.name == .NSSystemClockDidChange
+        Task { @MainActor in
+            MoonLocation.shared.refresh()
+            store.refreshToday()
+            updateMenuBarDate()
+            if clockChanged { WidgetCenter.shared.reloadTimelines(ofKind: "TungShingDailyWidget") }
+        }
     }
-    @objc private func clockChanged() {
-        refresh()
-        WidgetCenter.shared.reloadTimelines(ofKind: "TungShingDailyWidget")
+
+    @objc nonisolated private func activeSpaceChanged() {
+        Task { @MainActor in updatePadVisibility() }
     }
+
     @objc private func updatePadVisibility() {
         if pad.isOnFullScreenDisplay {
             if pad.isVisible { pad.orderOut(nil) }

@@ -47,6 +47,10 @@ struct AboutAlmanac: View {
                         Text("Version \(version) (\(build))").font(.caption.monospacedDigit())
                     }
                 }
+                HStack(spacing: 20) {
+                    Link("Support", destination: URL(string: "https://wadscorp.com/support")!)
+                    Link("Privacy Policy", destination: URL(string: "https://wadscorp.com/privacy")!)
+                }.font(.subheadline)
                 Rectangle().fill(ink).frame(height: 2).accessibilityHidden(true)
                 credit("Himekuri 日めくり") {
                     Text("Paper Almanac grew out of Pluk’s Himekuri for Mac. Its tear-off pad and the Shōwa, Koyomi, Tong Sheng and Huangli designs inspired this edition. Paper Almanac uses its own Metal simulation for lifting and tearing the sheet.")

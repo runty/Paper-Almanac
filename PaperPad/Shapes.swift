@@ -8,37 +8,22 @@
 
 import SwiftUI
 
-/// Generates the jagged tear-line y offsets for a given seed and width.
-///
-/// Every tear is different: about a third are *perfect* — the fibers part
-/// right along the binding and leave nothing visible — while the rest leave
-/// ragged remnants in patches, the way real paper lets go unevenly.
-/// (The binding hides everything at or above `tearY`, so a hidden edge
-/// simply reads as a clean tear.)
+/// Both pieces use the same two scales of detail: clusters of fibers left
+/// under the staples and a fine, irregular fringe along each cluster.
+/// Start at the lip of the binding so the overlay never paints over the metal.
 nonisolated func tearEdgePoints(seed: UInt64, width: CGFloat) -> [CGPoint] {
     var rng = SeededRandom(seed: seed)
-    let base = Metrics.tearY
     let clean = rng.unit() < 0.35
-
-    var y = base + (clean ? rng.cg(-2...1) : rng.cg(-3...5))
-    var points: [CGPoint] = [CGPoint(x: 0, y: min(y, base + 9))]
-    var inPatch = rng.unit() < 0.5
-    var x: CGFloat = 0
-    while x < width {
-        x = min(x + rng.cg(6...16), width)
-        if clean {
-            // Right along the perforation, barely a fiber out of place.
-            y = base + rng.cg(-2...2)
-        } else {
-            // Fringe patches come and go across the width.
-            if rng.unit() < 0.12 { inPatch.toggle() }
-            let target = inPatch ? base + rng.cg(4...9) : base + rng.cg(-4...1)
-            y = (y + target) / 2 + rng.cg(-1.5...1.5)
-        }
-        // Keep the remnant clear of the printed header below it.
-        points.append(CGPoint(x: x, y: min(y, base + 9)))
+    var patch = false
+    var depth: CGFloat = 0
+    let count = max(1, Int(ceil(width / 1.5)))
+    return (0...count).map { i in
+        if rng.unit() < 0.052 { patch.toggle() }
+        let target: CGFloat = clean ? 0.27 : (patch ? 4.6 : 0.74)
+        depth += (target - depth) * 0.23
+        let fiber = clean ? rng.cg(-0.3...0.3) : rng.cg(-0.86...0.86)
+        return CGPoint(x: CGFloat(i) * width / CGFloat(count), y: Metrics.tearY + max(0, depth + fiber))
     }
-    return points
 }
 
 /// The remnant left under the staples: jagged bottom edge, same seed.

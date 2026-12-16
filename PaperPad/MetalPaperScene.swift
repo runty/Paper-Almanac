@@ -2,13 +2,45 @@ import QuartzCore
 import MetalKit
 import OSLog
 
+/// One grip per gesture, shared by the renderer and the release decision.
+/// Reduce Motion and a missing Metal device use exactly the same perforation.
+@MainActor final class PaperGrip {
+    private(set) var pull: PaperPull
+    private var lastTick: CFTimeInterval = 0
+    private var sounded: Int
+
+    init(at point: CGPoint, seed: UInt64, seam: PaperSeam) {
+        pull = PaperPull(at: point, seed: seed, seam: seam)
+        sounded = seam.broken
+        Haptics.prepare()
+        TearSound.shared.prepare()
+    }
+
+    func move(_ translation: CGSize) {
+        pull.move(translation)
+        let seam = pull.seam
+        let count = seam.broken - sounded
+        guard count > 0 else { return }
+        let now = CACurrentMediaTime()
+        if seam.detached {
+            Haptics.rip()
+            TearSound.shared.playRip()
+        } else if now - lastTick >= 0.043 && (sounded == 0 || count >= 3) {
+            let speed = min(1, Float(count)/10)
+            Haptics.tick(intensity: CGFloat(0.26 + 0.44 * speed))
+            TearSound.shared.playCrackle(intensity: 0.15 + 0.62 * speed)
+        } else { return }
+        sounded = seam.broken
+        lastTick = now
+    }
+}
+
 private struct PaperFrame {
     var viewport: SIMD4<Float>
     var page: SIMD4<Float>
-    var hand: SIMD4<Float>
-    var motion: SIMD4<Float>
     var grid: SIMD4<UInt32>
-    var material: SIMD4<Float> = .zero
+    var light: SIMD4<Float>
+    var stock: SIMD4<Float>
 }
 
 private enum PaperMetalError: Error { case unavailable }
@@ -22,37 +54,49 @@ private enum PaperMetalError: Error { case unavailable }
     }()
     let device: MTLDevice
     let queue: MTLCommandQueue
-    let fibers: MTLComputePipelineState
-    let predict: MTLComputePipelineState
-    let constrain: MTLComputePipelineState
-    let readback: MTLComputePipelineState
-    let render: MTLRenderPipelineState
+    let shadow, receiver, render: MTLRenderPipelineState
     let depth: MTLDepthStencilState
+    let indices: MTLBuffer
+    let indexCount: Int
+    let subdivisions: (x: Int, y: Int) = (10, 3)
+    var width: Int { (PaperDynamics.columns - 1) * subdivisions.x + 1 }
 
     private init() throws {
         guard let gpu = MTLCreateSystemDefaultDevice(), let queue = gpu.makeCommandQueue(),
               let library = gpu.makeDefaultLibrary() else { throw PaperMetalError.unavailable }
         self.device = gpu
         self.queue = queue
-        func compute(_ name: String) throws -> MTLComputePipelineState {
-            guard let function = library.makeFunction(name: name) else { throw PaperMetalError.unavailable }
-            return try gpu.makeComputePipelineState(function: function)
+        func pipeline(_ vertex: String, _ fragment: String? = nil) throws -> MTLRenderPipelineState {
+            let descriptor = MTLRenderPipelineDescriptor()
+            descriptor.vertexFunction = library.makeFunction(name: vertex)
+            if let fragment {
+                descriptor.fragmentFunction = library.makeFunction(name: fragment)
+                descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+            }
+            descriptor.depthAttachmentPixelFormat = .depth32Float
+            return try gpu.makeRenderPipelineState(descriptor: descriptor)
         }
-        fibers = try compute("paperFibers")
-        predict = try compute("paperPredict")
-        constrain = try compute("paperConstrain")
-        readback = try compute("paperReadback")
-        let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.vertexFunction = library.makeFunction(name: "paperVertex")
-        descriptor.fragmentFunction = library.makeFunction(name: "paperFragment")
-        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
-        descriptor.depthAttachmentPixelFormat = .depth32Float
-        render = try gpu.makeRenderPipelineState(descriptor: descriptor)
+        shadow = try pipeline("paperVertex")
+        receiver = try pipeline("receiverVertex", "receiverFragment")
+        render = try pipeline("paperVertex", "paperFragment")
         let depthDescriptor = MTLDepthStencilDescriptor()
         depthDescriptor.depthCompareFunction = .lessEqual
         depthDescriptor.isDepthWriteEnabled = true
         guard let depth = gpu.makeDepthStencilState(descriptor: depthDescriptor) else { throw PaperMetalError.unavailable }
         self.depth = depth
+
+        let w = (PaperDynamics.columns - 1) * subdivisions.x + 1
+        var triangles = [UInt16]()
+        for row in 0..<(PaperDynamics.rows - 1) * subdivisions.y {
+            for col in 0..<w-1 {
+                let p = UInt16(row*w + col), q = p + UInt16(w)
+                triangles += [p,p+1,q, p+1,q+1,q]
+            }
+        }
+        indexCount = triangles.count
+        guard let buffer = gpu.makeBuffer(bytes: triangles, length: triangles.count * MemoryLayout<UInt16>.stride)
+        else { throw PaperMetalError.unavailable }
+        indices = buffer
     }
 }
 
@@ -65,29 +109,26 @@ private typealias TransparentPaperView = MTKView
 #endif
 
 @MainActor final class MetalPaperScene: NSObject, MTKViewDelegate {
-    private static let columns = 37
-    private static let rows = 49
     private let metal: PaperPipelines
-    private let rest: MTLBuffer
-    private var positions: MTLBuffer
-    private var scratch: MTLBuffer
-    private var previous: MTLBuffer
-    private let reaction: MTLBuffer
-    private let joints: MTLBuffer
-    private let indices: MTLBuffer
-    private let indexCount: Int
-    private var paperBack: SIMD3<Float>
-    private let ink: MTLTexture
+    private let grip: PaperGrip
+    private let sheet: PaperDynamics
+    private let edge: MTLBuffer
+    private let ink, depths: MTLTexture
+    private let buffers: [MTLBuffer]
+    private var slot = 0
+    private let available = DispatchSemaphore(value: 3)
     let view: MTKView
     private var dismissSurface: (() -> Void)?
     private var displayLink: CADisplayLink?
+    #if os(macOS)
+    private var fallback: Timer?
+    private var lastRefresh: CFTimeInterval = 0
+    #endif
     private var frame: PaperFrame
     private var lastTime: CFTimeInterval = 0
+    private var remainder: CFTimeInterval = 0
     private var endTime: CFTimeInterval?
-    private var latestCommand: MTLCommandBuffer?
-    private var soundedBonds = 0
     private var onSettled: (() -> Void)?
-    private let inFlight = DispatchSemaphore(value: 2)
 
     static func prepare() { _ = PaperPipelines.shared }
 
@@ -96,7 +137,7 @@ private typealias TransparentPaperView = MTKView
     private static func printTexture(_ image: CGImage, device: MTLDevice) -> MTLTexture? {
         let width = image.width, height = image.height, stride = width * 4
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: width,
-                                                                  height: height, mipmapped: false)
+                                                                  height: height, mipmapped: true)
         descriptor.usage = .shaderRead
         descriptor.storageMode = .shared
         guard let texture = device.makeTexture(descriptor: descriptor),
@@ -110,56 +151,49 @@ private typealias TransparentPaperView = MTKView
         return texture
     }
 
-    init?(image: CGImage, seed: UInt64, grab: CGPoint, scale: CGFloat, retainedBonds: [UInt32]?,
+    init?(image: CGImage, seed: UInt64, grip: PaperGrip, scale: CGFloat,
           canvas: CGSize, sheetOrigin: CGPoint, theme: DailyTheme) {
-        guard let metal = PaperPipelines.shared else { return nil }
-        guard let ink = Self.printTexture(image, device: metal.device) else { return nil }
+        guard let metal = PaperPipelines.shared,
+              let ink = Self.printTexture(image, device: metal.device),
+              let command = metal.queue.makeCommandBuffer(),
+              let blit = command.makeBlitCommandEncoder() else { return nil }
+        blit.generateMipmaps(for: ink)
+        blit.endEncoding()
+        command.commit()
         self.metal = metal
-        paperBack = theme == .kinun ? Kinun.paperRGB : SIMD3(0.97, 0.96, 0.93)
         self.ink = ink
-        let width = Self.columns, height = Self.rows
-        let edge = tearEdgePoints(seed: seed, width: Metrics.pageW)
-        var vertices = [SIMD4<Float>]()
-        var triangles = [UInt16]()
-        for row in 0..<height {
-            for col in 0..<width {
-                let x = CGFloat(col) * Metrics.pageW / CGFloat(width - 1)
-                let j = max(1, edge.firstIndex(where: { $0.x >= x }) ?? edge.count - 1)
-                let a = edge[j-1], b = edge[j]
-                let top = a.y + (b.y-a.y) * (x-a.x) / (b.x-a.x)
-                let y = top + CGFloat(row) * (Metrics.pageH - top) / CGFloat(height - 1)
-                vertices.append(SIMD4(Float(x), Float(y), 0, 1))
-                if row+1 < height && col+1 < width {
-                    let p = UInt16(row*width + col), q = p + UInt16(width)
-                    triangles += [p,p+1,q, p+1,q+1,q]
-                }
-            }
+        self.grip = grip
+        sheet = PaperDynamics(pull: grip.pull)
+        let length = sheet.positions.count * MemoryLayout<SIMD3<Float>>.stride
+        buffers = (0..<3).compactMap { _ in metal.device.makeBuffer(length: length, options: .storageModeShared) }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: 768,
+                                                                  height: 768, mipmapped: false)
+        descriptor.storageMode = .private
+        descriptor.usage = [.shaderRead, .renderTarget]
+        let contour = tearEdgePoints(seed: seed, width: Metrics.pageW)
+        let heights: [Float] = (0..<metal.width).map { column in
+            let x = CGFloat(column) * Metrics.pageW / CGFloat(metal.width - 1)
+            let j = max(1, contour.firstIndex(where: { $0.x >= x }) ?? contour.count-1)
+            let a = contour[j-1], b = contour[j]
+            return Float(a.y + (b.y-a.y) * (x-a.x) / (b.x-a.x))
         }
-        func vertexBuffer() -> MTLBuffer? {
-            metal.device.makeBuffer(bytes: vertices, length: vertices.count * MemoryLayout<SIMD4<Float>>.stride)
-        }
-        let intact = retainedBonds?.map { UInt32($0 == 1 ? 1 : 0) } ?? [UInt32](repeating: 0, count: width)
-        soundedBonds = intact.filter { $0 != 0 }.count
-        guard let rest = vertexBuffer(), let pos = vertexBuffer(), let prev = vertexBuffer(), let tmp = vertexBuffer(),
-              let reaction = metal.device.makeBuffer(bytes: [SIMD4<Float>](repeating: .zero, count: width),
-                                                      length: width * MemoryLayout<SIMD4<Float>>.stride),
-              let bonds = metal.device.makeBuffer(bytes: intact, length: width * MemoryLayout<UInt32>.stride),
-              let indices = metal.device.makeBuffer(bytes: triangles, length: triangles.count * MemoryLayout<UInt16>.stride)
+        guard buffers.count == 3, let depths = metal.device.makeTexture(descriptor: descriptor),
+              let edge = metal.device.makeBuffer(bytes: heights, length: heights.count * MemoryLayout<Float>.stride)
         else { return nil }
-        self.rest = rest
-        positions = pos
-        previous = prev
-        scratch = tmp
-        self.reaction = reaction
-        joints = bonds
-        self.indices = indices
-        indexCount = triangles.count
-
+        self.edge = edge
+        self.depths = depths
         view = TransparentPaperView(frame: CGRect(origin: .zero, size: canvas), device: metal.device)
-        frame = PaperFrame(viewport: .init(Float(canvas.width), Float(canvas.height), Float(sheetOrigin.x), Float(sheetOrigin.y)),
-                           page: .init(Float(Metrics.pageW), Float(Metrics.pageH), Float(scale), 1/120),
-                           hand: .init(Float(grab.x), Float(grab.y), 0, 0), motion: .zero,
-                           grid: .init(UInt32(width), UInt32(height), 0, 0))
+        let stock: SIMD3<Float>
+        switch theme {
+        case .kinun: stock = Kinun.paperRGB
+        case .koyomi: stock = SIMD3(0.949, 0.914, 0.827)
+        default: stock = SIMD3(0.978, 0.969, 0.936)
+        }
+        frame = PaperFrame(viewport: .init(Float(canvas.width),Float(canvas.height),Float(sheetOrigin.x),Float(sheetOrigin.y)),
+                           page: .init(Float(Metrics.pageW),Float(Metrics.pageH),Float(scale),Float(Metrics.tearY)),
+                           grid: .init(UInt32(PaperDynamics.columns),UInt32(PaperDynamics.rows),
+                                       UInt32(metal.subdivisions.x),UInt32(metal.subdivisions.y)),
+                           light: .init(0,0,640,PaperDynamics.eye), stock: .init(stock,1))
         super.init()
         view.isPaused = true
         view.enableSetNeedsDisplay = false
@@ -181,60 +215,40 @@ private typealias TransparentPaperView = MTKView
         self.dismissSurface = dismissSurface
         lastTime = CACurrentMediaTime()
         #if os(macOS)
-        let link = view.displayLink(target: self, selector: #selector(tick))
+        // A transparent child window can receive zero view display-link
+        // callbacks on Mac. Tie the clock to its screen and keep a watchdog
+        // in the tracking run loop for screen changes and occlusion.
+        let timer = Timer(timeInterval: 1.0/60, target: self, selector: #selector(checkClock), userInfo: nil, repeats: true)
+        RunLoop.main.add(timer, forMode: .common)
+        fallback = timer
+        guard let screen = view.window?.screen else { tick(); return }
+        let link = screen.displayLink(target: self, selector: #selector(refresh))
         #else
         let link = CADisplayLink(target: self, selector: #selector(tick))
         #endif
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         displayLink = link
-    }
-
-    // A lift into the sheet uses up free paper before loading the binding.
-    // Grabbing nearer the binding shortens that free span. A crosswise pull
-    // can load it in shear while the lower part of the sheet is still folded.
-    static func tension(at grab: CGPoint, pull: CGSize) -> CGFloat {
-        let span = max(0, grab.y - Metrics.tearY)
-        let crosswise = max(0, abs(pull.width) - min(32, span * 0.09)) * 1.22
-        // Moving the grip toward the binding shortens the end-to-end
-        // distance. Even after it passes the strip the folded sheet has
-        // slack until that distance exceeds the original free length.
-        let extensionAlongSheet = max(0, abs(span + pull.height) - span)
-        return hypot(crosswise, extensionAlongSheet)
-    }
-
-    func pull(_ translation: CGSize, loadsBinding: Bool = true) {
-        frame.hand.z = Float(translation.width)
-        frame.hand.w = Float(translation.height)
-        frame.material.x = loadsBinding ? Float(Self.tension(at: CGPoint(x: CGFloat(frame.hand.x), y: CGFloat(frame.hand.y)),
-                                              pull: translation)) : 0
-    }
-
-    func bindingState() -> [UInt32] {
-        latestCommand?.waitUntilCompleted()
-        let pointer = joints.contents().bindMemory(to: UInt32.self, capacity: Self.columns)
-        return Array(UnsafeBufferPointer(start: pointer, count: Self.columns))
-    }
-
-    func canDetach(with bonds: [UInt32]) -> Bool {
-        bonds.allSatisfy { $0 == 1 }
+        view.draw()
     }
 
     func settle(completion: @escaping () -> Void) {
-        frame.motion = .init(1,0,0,0)
-        endTime = CACurrentMediaTime() + 2.5
+        sheet.settle()
+        endTime = CACurrentMediaTime() + 1.6
         onSettled = completion
     }
 
     func drop(velocity: CGSize, completion: (() -> Void)? = nil) {
-        // Release can arrive before the last GPU report reaches the main actor.
-        soundBrokenBonds(Self.columns)
+        sheet.release(velocity)
+        endTime = CACurrentMediaTime() + 2 + Double((frame.viewport.y-frame.viewport.w)/(frame.page.z*900))
         onSettled = completion
-        frame.motion = .init(2, Float(650*tanh(velocity.width/800)), Float(750*tanh(velocity.height/900)), 1)
-        endTime = CACurrentMediaTime() + Double((frame.viewport.y-frame.viewport.w)/(frame.page.z*580)) + 2
     }
 
     func close() {
+        #if os(macOS)
+        fallback?.invalidate()
+        fallback = nil
+        #endif
         displayLink?.invalidate()
         displayLink = nil
         view.delegate = nil
@@ -245,91 +259,91 @@ private typealias TransparentPaperView = MTKView
         completion?()
     }
 
+    #if os(macOS)
+    @objc private func refresh() {
+        lastRefresh = CACurrentMediaTime()
+        if lastRefresh - lastTime > 0.004 { tick() }
+    }
+
+    @objc private func checkClock() {
+        // Also cover the first frame while the display link is starting.
+        if CACurrentMediaTime() - lastRefresh > 0.026 { tick() }
+    }
+    #endif
+
     @objc private func tick() {
-        if let endTime, CACurrentMediaTime() >= endTime { close(); return }
-        view.draw()
-    }
-
-    private func received(_ sample: SIMD4<Float>) {
-        guard displayLink != nil, sample.z == frame.motion.x else { return }
-        if frame.motion.x == 1 && sample.y < 0.65 { close(); return }
-        if frame.motion.x == 0 { soundBrokenBonds(Int(sample.x)) }
-    }
-
-    private func soundBrokenBonds(_ broken: Int) {
-        guard broken > soundedBonds else { return }
-        if broken == Self.columns {
-            soundedBonds = broken
-            TearSound.shared.playRip()
-            Haptics.rip()
-        } else if soundedBonds == 0 || broken - soundedBonds >= 7 {
-            soundedBonds = broken
-            Haptics.tick()
-            TearSound.shared.playCrackle(intensity: Float(broken)/Float(Self.columns))
+        let now = CACurrentMediaTime()
+        if let endTime, now >= endTime { close(); return }
+        // Carry fractional steps across refreshes (60/80/90/120 Hz). Bound
+        // catch-up after a stall rather than integrating one large time step.
+        let dt = Double(PaperDynamics.dt)
+        remainder = min(5 * dt, remainder + now - lastTime)
+        lastTime = now
+        while remainder >= dt {
+            sheet.step(grip.pull)
+            remainder -= dt
         }
+        if sheet.settled || (sheet.falling && frame.viewport.w + (sheet.minY-25)*frame.page.z > frame.viewport.y) {
+            close()
+            return
+        }
+        view.draw()
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
         guard let drawable = view.currentDrawable, let pass = view.currentRenderPassDescriptor,
-              let command = metal.queue.makeCommandBuffer(), inFlight.wait(timeout: .now()) == .success else { return }
-        let slots = inFlight
-        let report = metal.device.makeBuffer(length: MemoryLayout<SIMD4<Float>>.stride, options: .storageModeShared)
-        command.addCompletedHandler { [weak self] buffer in
-            slots.signal()
-            guard buffer.status == .completed, let report else { return }
-            let sample = report.contents().load(as: SIMD4<Float>.self)
-            Task { @MainActor [weak self] in self?.received(sample) }
+              let command = metal.queue.makeCommandBuffer(), available.wait(timeout: .now()) == .success else { return }
+        let gate = available
+        command.addCompletedHandler { _ in gate.signal() }
+        let buffer = buffers[slot]
+        slot = (slot + 1) % buffers.count
+        sheet.positions.withUnsafeBytes { buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+
+        // Center the light frustum on the paper, including during free flight.
+        var low = SIMD2<Float>(repeating: .infinity), high = -low
+        for p in sheet.positions {
+            let q = SIMD2(p.x + 0.32*p.z, p.y + 0.44*p.z)
+            low = simd_min(low, q)
+            high = simd_max(high, q)
         }
-        let now = CACurrentMediaTime()
-        let count = min(4, max(1, Int(((now-lastTime)*120).rounded())))
-        lastTime = now
-        if let compute = command.makeComputeCommandEncoder() {
-            func dispatch(_ pipeline: MTLComputePipelineState, _ buffers: [MTLBuffer], _ threads: Int) {
-                compute.setComputePipelineState(pipeline)
-                for (i, buffer) in buffers.enumerated() { compute.setBuffer(buffer, offset: 0, index: i) }
-                compute.setBytes(&frame, length: MemoryLayout<PaperFrame>.stride, index: buffers.count)
-                compute.dispatchThreads(.init(width: threads, height: 1, depth: 1),
-                                        threadsPerThreadgroup: .init(width: min(threads,64), height: 1, depth: 1))
-                compute.memoryBarrier(scope: .buffers)
-            }
-            let n = Self.columns * Self.rows
-            for _ in 0..<count {
-                if frame.motion.x == 0 { dispatch(metal.fibers,[rest,reaction,joints],1) }
-                dispatch(metal.predict,[rest,positions,previous,scratch],n)
-                swap(&previous,&positions)
-                swap(&positions,&scratch)
-                frame.motion.w = 0
-                for _ in 0..<9 {
-                    dispatch(metal.constrain,[rest,positions,scratch,joints,reaction],n)
-                    swap(&positions,&scratch)
-                }
-            }
-            if let report { dispatch(metal.readback, [joints,positions,rest,report], 1) }
-            compute.endEncoding()
-        }
-        if let draw = command.makeRenderCommandEncoder(descriptor: pass) {
-            draw.setRenderPipelineState(metal.render)
+        frame.light.x = floor((low.x + high.x - frame.light.z) * 0.5)
+        frame.light.y = floor((low.y + high.y - frame.light.z) * 0.5)
+        let size = MemoryLayout<PaperFrame>.stride
+        func surface(_ draw: MTLRenderCommandEncoder, shadow: Bool) {
+            draw.setRenderPipelineState(shadow ? metal.shadow : metal.render)
             draw.setDepthStencilState(metal.depth)
             draw.setCullMode(.none)
             draw.setFrontFacing(.clockwise)
-            draw.setVertexBuffer(positions, offset: 0, index: 0)
-            draw.setVertexBuffer(rest, offset: 0, index: 1)
-            draw.setVertexBytes(&frame, length: MemoryLayout<PaperFrame>.stride, index: 2)
-            draw.setFragmentBytes(&paperBack, length: MemoryLayout<SIMD3<Float>>.stride, index: 1)
+            draw.setVertexBuffer(buffer, offset: 0, index: 0)
+            draw.setVertexBuffer(edge, offset: 0, index: 1)
+            draw.setVertexBytes(&frame, length: size, index: 2)
+            var flag: UInt32 = shadow ? 1 : 0
+            draw.setVertexBytes(&flag, length: 4, index: 3)
+            draw.drawIndexedPrimitives(type: .triangle, indexCount: metal.indexCount, indexType: .uint16,
+                                       indexBuffer: metal.indices, indexBufferOffset: 0)
+        }
+        let light = MTLRenderPassDescriptor()
+        light.depthAttachment.texture = depths
+        light.depthAttachment.loadAction = .clear
+        light.depthAttachment.storeAction = .store
+        light.depthAttachment.clearDepth = 1
+        if let draw = command.makeRenderCommandEncoder(descriptor: light) {
+            surface(draw, shadow: true)
+            draw.endEncoding()
+        }
+        if let draw = command.makeRenderCommandEncoder(descriptor: pass) {
+            draw.setRenderPipelineState(metal.receiver)
+            draw.setVertexBytes(&frame, length: size, index: 2)
+            draw.setFragmentBytes(&frame, length: size, index: 0)
             draw.setFragmentTexture(ink, index: 0)
-            for value: UInt32 in [1,0] {
-                var shadow = value
-                draw.setVertexBytes(&shadow, length: 4, index: 3)
-                draw.setFragmentBytes(&shadow, length: 4, index: 0)
-                draw.drawIndexedPrimitives(type: .triangle, indexCount: indexCount,
-                                           indexType: .uint16, indexBuffer: indices, indexBufferOffset: 0)
-            }
+            draw.setFragmentTexture(depths, index: 1)
+            draw.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            surface(draw, shadow: false)
             draw.endEncoding()
         }
         command.present(drawable)
         command.commit()
-        latestCommand = command
     }
 }

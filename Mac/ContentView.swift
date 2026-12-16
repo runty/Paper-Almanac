@@ -74,16 +74,6 @@ struct ContentView: View {
             }
 
             SheetView(sheet: store.next, theme: store.theme, calendarLayout: store.calendarLayout)
-                // Recessed in the stack and shaded by the sheet above: without
-                // this the revealed page reads as a bright copy of the top one.
-                .overlay(
-                    LinearGradient(stops: [
-                        .init(color: .black.opacity(0.11), location: 0),
-                        .init(color: .black.opacity(0.05), location: 0.45),
-                        .init(color: .black.opacity(0.08), location: 1),
-                    ], startPoint: .top, endPoint: .bottom)
-                    .allowsHitTesting(false)
-                )
                 .allowsHitTesting(false)
                 .padding(.top, Metrics.pageTopInset)
 

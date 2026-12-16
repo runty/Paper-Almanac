@@ -1,8 +1,20 @@
 # Paper Almanac changelog
 
-## Unreleased
+## 1.02 · Build 38 · Submitted December 16, 2026
+
+- On Mac, iPhone, and iPad, the page now curls in 3D around your grip. Lift either bottom corner straight up to peek at the next day, then let go to put the page back.
+- Pull diagonally across the page or tug down on the date to tear along the binding. You can stop halfway and finish with another pull. Releasing the detached page advances the calendar by one day.
+- The sound of the tear and haptic feedback on supported devices follow the paper as it separates. **Reduce Motion** keeps the gestures and skips the animation.
+- Fixed a translucent gray rectangle around the moving page. The shadow now follows the paper as it lifts.
+
+## 1.01
 
 - The iPhone StandBy widget uses the compact, background-free reading in Night Mode, with the red tint supplied by iOS.
+- On Mac, the calendar now handles midnight, wake, and clock or time zone changes on the main thread.
+
+## 1.0
+
+- Added **Support** and **Privacy Policy** links in About and included privacy manifests in the apps and widgets.
 - On Mac, the calendar stays available on regular desktops, hides when another app goes full screen on its display, and returns when you leave full screen.
 - On Mac, a binding strip or backing board placed against a screen edge keeps its position when you resize the calendar or reopen the app.
 - The large-text reading view on iPhone and iPad has a **Tear to next day** button. With **Auto Change Date** off, it advances the held date and saves it across relaunches.

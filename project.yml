@@ -15,8 +15,8 @@ settings:
     PAPER_ALMANAC_MAC_SIGNING_IDENTITY: "-"
     CODE_SIGN_STYLE: Manual
     CODE_SIGN_IDENTITY: "-"
-    CURRENT_PROJECT_VERSION: 31
-    MARKETING_VERSION: 0.3.2
+    CURRENT_PROJECT_VERSION: 33
+    MARKETING_VERSION: 1.0
     ENABLE_HARDENED_RUNTIME: YES
     CODE_SIGN_ENTITLEMENTS: Shared/Daily.entitlements
     ENABLE_USER_SCRIPT_SANDBOXING: YES
@@ -25,7 +25,9 @@ targetTemplates:
     platform: macOS
     sources:
       - path: Shared
-        excludes: ["*.entitlements"]
+        excludes: ["*.entitlements", "PrivacyInfo.xcprivacy"]
+      - path: Shared/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - DailyProof/DayReader.swift
       - DailyProof/TungShingNumeral.swift
       - DailyProof/Fonts
@@ -47,7 +49,7 @@ targetTemplates:
   MobileSettings:
     platform: iOS
     settings:
-      CURRENT_PROJECT_VERSION: 31
+      CURRENT_PROJECT_VERSION: 33
       TARGETED_DEVICE_FAMILY: "1,2"
       CODE_SIGN_STYLE: Automatic
       CODE_SIGN_ENTITLEMENTS: Config/Mobile.entitlements
@@ -171,7 +173,7 @@ targets:
       - target: TungShingMobile
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: $(PAPER_ALMANAC_BUNDLE_ID).mobile.uitests
-      CURRENT_PROJECT_VERSION: 31
+      CURRENT_PROJECT_VERSION: 33
       TARGETED_DEVICE_FAMILY: "1,2"
       TEST_TARGET_NAME: TungShingMobile
       CODE_SIGN_STYLE: Automatic
@@ -180,7 +182,7 @@ targets:
   DailyTests:
     type: bundle.unit-test
     templates: [Almanac]
-    sources: [Tests/Mac, Widget/DailyProvider.swift, Widget/WidgetFace.swift]
+    sources: [Tests/Mac, PaperPad/PaperDynamics.swift, Widget/DailyProvider.swift, Widget/WidgetFace.swift]
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: $(PAPER_ALMANAC_BUNDLE_ID).tests
       GENERATE_INFOPLIST_FILE: YES

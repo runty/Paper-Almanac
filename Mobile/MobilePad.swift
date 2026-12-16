@@ -12,7 +12,8 @@ struct MobilePad: View {
     @State private var paper: MetalPaperScene?
     @State private var falling: MetalPaperScene?
     @State private var fallingDestination: String?
-    @State private var retainedBonds: [UInt32]?
+    @State private var grip: PaperGrip?
+    @State private var seam = PaperSeam()
     @State private var intent: DragIntent?
     @GestureState private var fingerDown = false
 
@@ -29,7 +30,6 @@ struct MobilePad: View {
             }
             if paper != nil, store.canTear {
                 SheetView(sheet: store.next, theme: theme, calendarLayout: calendarLayout)
-                    .overlay(Color.black.opacity(0.075))
                     .allowsHitTesting(false).accessibilityHidden(true)
                     .offset(y: Metrics.pageTopInset)
             }
@@ -76,10 +76,10 @@ struct MobilePad: View {
         .onChange(of: store.top.label) {
             if intent == .tear { intent = .consumed }
             clearHeldSheet()
-            retainedBonds = nil
+            seam = PaperSeam()
             if fallingDestination != store.top.label { clearFallingSheet() }
         }
-        .onChange(of: theme) { cancelInteraction(); retainedBonds = nil }
+        .onChange(of: theme) { cancelInteraction(); seam = PaperSeam() }
         .onChange(of: calendarLayout) { cancelInteraction() }
         .onChange(of: pageScale) { cancelInteraction() }
         .onChange(of: reducedMotion) { cancelInteraction() }
@@ -116,32 +116,31 @@ struct MobilePad: View {
         DragGesture(minimumDistance: 7, coordinateSpace: .local)
             .updating($fingerDown) { _, down, _ in down = true }
             .onChanged { value in
-                let delta = value.translation
                 if intent == nil {
                     let start = value.startLocation
-                    guard printedPaper.contains(start), store.top.page != nil else {
+                    guard printedPaper.contains(start), store.canTear else {
                         intent = .consumed
                         return
                     }
                     intent = .tear
                     clearHeldSheet()
                     clearFallingSheet()
+                    let seed = tearSeed(for: store.tornCount)
+                    let handle = PaperGrip(at: sheetPoint(start), seed: seed, seam: seam)
+                    grip = handle
                     if !reducedMotion, let image = Snapshot.cgImage(of: face, scale: displayScale * pageScale) {
-                        paper = anchor.begin(image: image, seed: tearSeed(for: store.tornCount),
-                                             grab: sheetPoint(start), theme: theme, retainedBonds: retainedBonds)
+                        paper = anchor.begin(image: image, seed: seed, grip: handle, theme: theme)
                     }
                 }
-                if intent == .tear { paper?.pull(delta, loadsBinding: loadsBinding(delta)) }
+                if intent == .tear { grip?.move(value.translation) }
             }
             .onEnded { value in
                 defer { intent = nil }
-                guard intent == .tear else { return }
-                guard store.canTear else { settle(); return }
+                guard intent == .tear, let grip else { return }
+                grip.move(value.translation)
+                guard store.canTear, grip.pull.seam.detached else { settle(); return }
+                self.grip = nil
                 if let paper {
-                    paper.pull(value.translation, loadsBinding: loadsBinding(value.translation))
-                    let bonds = paper.bindingState()
-                    retainedBonds = bonds
-                    guard paper.canDetach(with: bonds) else { settle(); return }
                     self.paper = nil
                     falling = paper
                     fallingDestination = store.next.label
@@ -149,23 +148,9 @@ struct MobilePad: View {
                         falling = nil
                         fallingDestination = nil
                     }
-                } else {
-                    // Without a simulated seam, reserve the fallback turn for a
-                    // deliberate lift or downward tug. A lateral swipe only grips.
-                    let pull = value.translation
-                    guard loadsBinding(pull),
-                          MetalPaperScene.tension(at: sheetPoint(value.startLocation), pull: pull) >= Metrics.tearThreshold else { return }
-                    TearSound.shared.playRip()
-                    Haptics.rip()
                 }
                 store.tear()
             }
-    }
-
-    // Let a finger sweep across the sheet to lift it. Reevaluate as the
-    // finger turns so the same grip can develop into a deliberate tear.
-    private func loadsBinding(_ pull: CGSize) -> Bool {
-        abs(pull.height) > abs(pull.width) * 0.24
     }
 
     private func sheetPoint(_ point: CGPoint) -> CGPoint {
@@ -173,10 +158,13 @@ struct MobilePad: View {
     }
 
     private func settle() {
+        if let partial = grip?.pull.seam, !partial.detached { seam = partial }
+        grip = nil
         paper?.settle { paper = nil }
     }
 
     private func clearHeldSheet() {
+        grip = nil
         paper?.close()
         paper = nil
     }
@@ -199,11 +187,11 @@ struct MobilePad: View {
 @MainActor private final class MobilePaperAnchor {
     weak var marker: UIView?
 
-    func begin(image: CGImage, seed: UInt64, grab: CGPoint, theme: DailyTheme, retainedBonds: [UInt32]?) -> MetalPaperScene? {
+    func begin(image: CGImage, seed: UInt64, grip: PaperGrip, theme: DailyTheme) -> MetalPaperScene? {
         guard let marker, let window = marker.window else { return nil }
         let rect = marker.convert(marker.bounds, to: window)
-        guard rect.width > 0, let scene = MetalPaperScene(image: image, seed: seed, grab: grab,
-                scale: rect.width / Metrics.pageW, retainedBonds: retainedBonds,
+        guard rect.width > 0, let scene = MetalPaperScene(image: image, seed: seed, grip: grip,
+                scale: rect.width / Metrics.pageW,
                 canvas: window.bounds.size, sheetOrigin: rect.origin, theme: theme) else { return nil }
         let view = scene.view
         view.frame = window.bounds

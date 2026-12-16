@@ -8,7 +8,19 @@ Paper Almanac works offline on Mac, iPhone, and iPad and opens to the local date
 
 ![Twelve Mac themes, including Twin Pillars with its vertical year and day columns](docs/mac-themes.jpg)
 
-Drag the sheet to lift it, or pull a bottom corner diagonally to tear it. Release an attached sheet to let it settle back. A completed tear advances one day. On iPhone and iPad, tap the date number to return to today, or choose **Today** in the **Go to Date…** calendar. On Mac, drag the binding strip to move the calendar, including up to the menu bar and screen edges. Switching themes keeps the visible top-left corner in place. If the pad is against a screen edge, it stays there when you resize it or reopen the app. With Kin’un or Tsukigoyomi, you can also grab the exposed backing board above, beside, or below the paper. The pad follows you between regular desktops. When another app goes full screen on the pad’s display, the pad hides and returns when you leave full screen. Clicking the menu-bar calendar brings the pad forward on a regular desktop. Use that menu to jump to a date, change themes, or resize the pad.
+## Tearing a page
+
+Use a mouse or trackpad on Mac, or your finger on iPhone and iPad. Start on the paper below the binding.
+
+- **Peek at the next day.** Drag either bottom corner straight up. Let go and the page settles back without changing the date.
+- **Tear off a page.** Pull a bottom corner diagonally across the sheet or tug down on the date. Release the detached sheet to advance one day.
+- **Finish a partial tear.** Let go while the page is still attached, then pull again. You can pick up the same corner or switch sides.
+
+The sheet curls in 3D and casts a soft shadow as it lifts. You can hear the paper separate along the binding and feel it on devices that support haptics. With **Reduce Motion** enabled, the same gestures work without the animation.
+
+## Moving the calendar and changing dates
+
+On iPhone and iPad, tap the date number to return to today, or choose **Today** in the **Go to Date…** calendar. On Mac, drag the binding strip to move the calendar, including up to the menu bar and screen edges. Switching themes keeps the visible top-left corner in place. If the pad is against a screen edge, it stays there when you resize it or reopen the app. With Kin’un or Tsukigoyomi, you can also grab the exposed backing board above, beside, or below the paper. The pad follows you between regular desktops. When another app goes full screen on the pad’s display, the pad hides and returns when you leave full screen. Clicking the menu-bar calendar brings the pad forward on a regular desktop. Use that menu to jump to a date, change themes, or resize the pad.
 
 Turn off **Auto Change Date** in the menu-bar calendar on Mac or the paintbrush menu on iPhone and iPad to keep the pad on its current page. It stays there across midnight and app relaunches. A tear advances the held page by one day. On iPhone and iPad, the large-text reading view has a **Tear to next day** button. Choose **Today** to hold the current date, or turn automatic updates back on to resume daily rollover.
 
@@ -88,11 +100,13 @@ Each of the 24 solar terms contains three microseasons. A new microseason begins
 
 ## Build from a clone
 
-Use Xcode 27.2 with Swift 6.4. The targets run on macOS 27.0 and iOS or iPadOS 27.1 or later. The repository includes the daily engine and its offline data, so package resolution requires only the files in this checkout.
+Version 1.02 was built with Xcode 27.3 and Swift 6.4.4. The targets run on macOS 27.0 and iOS or iPadOS 27.1 or later. The repository includes the daily engine and its offline data, so package resolution requires only the files in this checkout.
+
+The page animation uses Metal shaders. If the Metal toolchain is missing, install it with `xcodebuild -downloadComponent metaltoolchain`.
 
 Open `TungShingDaily.xcodeproj`. Choose **TungShingDaily** for Mac or **TungShingMobile** for an iPhone or iPad simulator. The Xcode project is checked in. If you change target membership or project settings, regenerate it with `xcodegen generate`.
 
-For command-line builds with no Apple developer team configured:
+You can build both targets from the command line without an Apple developer team.
 
 ```sh
 xcodebuild -project TungShingDaily.xcodeproj -scheme TungShingDaily \
@@ -104,7 +118,13 @@ xcodebuild -project TungShingDaily.xcodeproj -scheme TungShingMobile \
 
 For device installation and shared app/widget preferences, configure your Apple development team and signing in Xcode. Set `PAPER_ALMANAC_BUNDLE_ID` to your registered app identifier and `PAPER_ALMANAC_APP_GROUP` to the group shared by the app and widget. Use the group registered for the target platform. The widget appends `.widget` to the app identifier. The app uses its local preferences when a shared App Group is unavailable.
 
-For a signed Mac archive from the command line, pass `DEVELOPMENT_TEAM=<team-id>`, `CODE_SIGN_STYLE=Automatic`, and `PAPER_ALMANAC_MAC_SIGNING_IDENTITY="Apple Development"` along with your app identifier and group overrides. The Mac identity setting applies to the app and widget, so Swift Package Manager's data bundles remain unsigned and are sealed as resources by the enclosing targets. For a rebuilt release, pass a new `CURRENT_PROJECT_VERSION` when archiving.
+### Release archives
+
+Create one **TungShingMobile** archive for iPhone and iPad and a separate **TungShingDaily** archive for Mac. Pass `DEVELOPMENT_TEAM=<team-id>` and `CODE_SIGN_STYLE=Automatic` along with the app identifier and platform-specific group. Use `CODE_SIGN_IDENTITY="Apple Development"` for iOS and `PAPER_ALMANAC_MAC_SIGNING_IDENTITY="Apple Development"` for Mac. The Mac setting limits signing to the app and widget so Swift Package Manager’s data bundles remain unsigned inside their enclosing targets.
+
+Set both `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` when archiving. The [1.02 submission](CHANGELOG.md) used `MARKETING_VERSION=1.02 CURRENT_PROJECT_VERSION=38` on both platforms, overriding the development defaults for each app and its widget. Increment the build number for the next upload.
+
+### Reference pages
 
 Run `swift run DailyProof --export /path/to/output` to render the three reference dates without launching the app.
 
