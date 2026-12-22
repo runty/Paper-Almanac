@@ -1,5 +1,12 @@
 # Paper Almanac changelog
 
+## 1.03 · Build 42
+
+- Find dates by activity with **Find a Date…** in the Mac menu or the magnifying glass on iPhone and iPad pages with Do and Avoid lists. Search in English or Chinese and compare up to twelve months of Do and Avoid dates in the selected print style.
+- Choose **Convert Lunar Date…** to turn a Chinese lunar date, including a leap month, into a Gregorian date and open it on the pad.
+- The paper feels a little stiffer as it curls. A partly torn sheet hangs from the remaining binding, with fine paper fibers on both edges. The curl and shadows follow the loose edge as the paper settles. A tear survives app restarts until you pull the page off or **Auto Change Date** advances the calendar.
+- On iPhone and iPad, the calendar stays the same size during a partial tear. Pick up any visible corner to continue pulling, even beyond the edge of the pad.
+
 ## 1.02 · Build 38 · Submitted December 16, 2026
 
 - On Mac, iPhone, and iPad, the page now curls in 3D around your grip. Lift either bottom corner straight up to peek at the next day, then let go to put the page back.

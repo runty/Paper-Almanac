@@ -45,6 +45,7 @@ private struct AlmanacWindow: View {
     @State private var hingeStatus: DeviceHinge.Status?
     @State private var coverPaletteCenter: CGPoint?
     @AppStorage("duo.coverCalendarViewport") private var coverViewport = ""
+    @State private var tool: CalendarTool?
     @State private var pickingDate = false
     @State private var showingAbout = false
     @State private var picked = Date.now
@@ -122,7 +123,7 @@ private struct AlmanacWindow: View {
         }
         .activityLists(store: store, theme: theme)
         .preferredColorScheme(.light)
-        .focusedSceneValue(\.dayNavigation, pickingDate ? nil : DayNavigation(pad: store, pickDate: openPicker))
+        .focusedSceneValue(\.dayNavigation, pickingDate || tool != nil ? nil : DayNavigation(pad: store, pickDate: openPicker))
         .onChange(of: calendarLayout) { WidgetCenter.shared.reloadTimelines(ofKind: "TungShingDailyWidget") }
         .onAppear { location.refresh() }
         .onReceive(location.$site) { store.updateSkySite($0) }
@@ -147,7 +148,15 @@ private struct AlmanacWindow: View {
             WidgetCenter.shared.reloadTimelines(ofKind: "TungShingDailyWidget")
         }
         .onOpenURL { url in
-            if store.openDay(url) { pickingDate = false }
+            if store.openDay(url) { pickingDate = false; tool = nil }
+        }
+        .sheet(item: $tool) { selection in
+            CalendarToolView(tool: selection, theme: theme, dateLabel: store.top.label) {
+                tool = nil
+            } showDay: { label in
+                store.browse(label)
+                tool = nil
+            }
         }
         .sheet(isPresented: $showingAbout) {
             NavigationStack {
@@ -216,8 +225,14 @@ private struct AlmanacWindow: View {
         return CGPoint(x: cutout?.midX ?? strip.midX, y: strip.maxY + 22)
     }
 
+    private var offersSearch: Bool { theme.showsActivityLists(calendarLayout: calendarLayout) }
+
     private var toolbar: some View {
         HStack {
+            if offersSearch {
+                button(CalendarTool.activitySearch.title, "magnifyingglass") { tool = .activitySearch }
+                    .accessibilityIdentifier("find-activity")
+            }
             Spacer()
             if theme.original != nil {
                 button(layoutTitle, layoutIcon) { calendarLayout.toggle() }
@@ -247,6 +262,8 @@ private struct AlmanacWindow: View {
     @ViewBuilder private var menuActions: some View {
         Button("Go to Date…", systemImage: "calendar") { openPicker() }
             .accessibilityIdentifier("go-to-date")
+        Button("Convert Lunar Date…", systemImage: "moon.stars") { tool = .lunarConverter }
+            .accessibilityIdentifier("convert-lunar-date")
         Toggle(isOn: Binding(get: { store.automaticallyUpdatesDate }, set: store.setAutomaticallyUpdatesDate)) {
             Label("Auto Change Date", systemImage: "calendar.badge.clock")
         }
@@ -280,6 +297,11 @@ private struct AlmanacWindow: View {
     private var sidebar: some View {
         List {
             Section {
+                if offersSearch {
+                    Button(CalendarTool.activitySearch.title, systemImage: "magnifyingglass") { tool = .activitySearch }
+                        .accessibilityIdentifier("find-activity")
+                        .listRowSeparator(.hidden)
+                }
                 menuActions
                     .toggleStyle(SidebarCheckmarkStyle())
                     .listRowSeparator(.hidden)

@@ -8,13 +8,27 @@ Paper Almanac works offline on Mac, iPhone, and iPad and opens to the local date
 
 ![Twelve Mac themes, including Twin Pillars with its vertical year and day columns](docs/mac-themes.jpg)
 
+## Finding a date by activity
+
+On Mac, choose **Find a Date…** from the menu-bar calendar in any theme. On iPhone and iPad, tap the magnifying glass at the top of any page with **Do** and **Avoid** lists. Yut Lik, Twin Pillars, and Editorial Day always show these lists. If Shōwa Print, Koyomi, Huangli, or Tong Sheng shows the month grid, switch to the activity lists first. On an open iPhone Duo, choose **Find a date** in the sidebar.
+
+Browse the activities or search in English or Chinese. Try “wedding” for **Get married** or “proposal” for **Get engaged**. Results start with the month on the pad and cover up to twelve months. Choose a different starting month or year to look further ahead or back. Each month separates **Do** and **Avoid** dates. Expand **No guidance** to see dates without a recommendation for that activity. Select a day to open its page. The search also includes activities omitted from the shorter lists printed on the page.
+
+## Converting a Chinese lunar date
+
+In any theme, choose **Convert Lunar Date…** from the paintbrush menu on iPhone or iPad, or the menu-bar calendar on Mac. Pick the Chinese lunar year, month, and day. Leap months are listed separately. **Show on calendar** opens the corresponding Gregorian date. Conversion works offline and follows the almanac’s Hong Kong time (UTC+8) for Gregorian dates from 1901 through 2100.
+
+For example, the first day of the regular eleventh month of 2033 falls on November 22. Select the leap eleventh month instead and the first day falls on December 22.
+
 ## Tearing a page
 
 Use a mouse or trackpad on Mac, or your finger on iPhone and iPad. Start on the paper below the binding.
 
 - **Peek at the next day.** Drag either bottom corner straight up. Let go and the page settles back without changing the date.
 - **Tear off a page.** Pull a bottom corner diagonally across the sheet or tug down on the date. Release the detached sheet to advance one day.
-- **Finish a partial tear.** Let go while the page is still attached, then pull again. You can pick up the same corner or switch sides.
+- **Finish a partial tear.** Let go partway through a tear. The loose sheet hangs from the part still attached to the binding. On iPhone and iPad, the pad stays put even when the loose paper swings partly offscreen. You can pick up either side, including any visible corner hanging over the edge of the pad.
+
+The tear stays in place when you browse dates, change themes, or reopen the app on the same day. You get a fresh sheet when you finish tearing the page off or the calendar changes dates automatically. With **Auto Change Date** off, the tear stays in place overnight.
 
 The sheet curls in 3D and casts a soft shadow as it lifts. You can hear the paper separate along the binding and feel it on devices that support haptics. With **Reduce Motion** enabled, the same gestures work without the animation.
 
@@ -100,7 +114,7 @@ Each of the 24 solar terms contains three microseasons. A new microseason begins
 
 ## Build from a clone
 
-Version 1.02 was built with Xcode 27.3 and Swift 6.4.4. The targets run on macOS 27.0 and iOS or iPadOS 27.1 or later. The repository includes the daily engine and its offline data, so package resolution requires only the files in this checkout.
+Version 1.03 was built with Xcode 27.3 and Swift 6.4.4. The targets run on macOS 27.0 and iOS or iPadOS 27.1 or later. The repository includes the daily engine and its offline data, so package resolution requires only the files in this checkout.
 
 The page animation uses Metal shaders. If the Metal toolchain is missing, install it with `xcodebuild -downloadComponent metaltoolchain`.
 
@@ -122,7 +136,7 @@ For device installation and shared app/widget preferences, configure your Apple 
 
 Create one **TungShingMobile** archive for iPhone and iPad and a separate **TungShingDaily** archive for Mac. Pass `DEVELOPMENT_TEAM=<team-id>` and `CODE_SIGN_STYLE=Automatic` along with the app identifier and platform-specific group. Use `CODE_SIGN_IDENTITY="Apple Development"` for iOS and `PAPER_ALMANAC_MAC_SIGNING_IDENTITY="Apple Development"` for Mac. The Mac setting limits signing to the app and widget so Swift Package Manager’s data bundles remain unsigned inside their enclosing targets.
 
-Set both `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` when archiving. The [1.02 submission](CHANGELOG.md) used `MARKETING_VERSION=1.02 CURRENT_PROJECT_VERSION=38` on both platforms, overriding the development defaults for each app and its widget. Increment the build number for the next upload.
+Set both `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` when archiving. For [version 1.03](CHANGELOG.md), use `MARKETING_VERSION=1.03 CURRENT_PROJECT_VERSION=42` on both platforms. These values override the development defaults for each app and its widget. Increment the build number for the next upload.
 
 ### Reference pages
 

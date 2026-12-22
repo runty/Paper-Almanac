@@ -31,6 +31,7 @@ private enum CalendarSize: Int, CaseIterable {
     private var item: NSStatusItem!
     private var aboutWindow: NSWindow?
     private var jumpWindow: NSWindow?
+    private var toolWindow: NSWindow?
     private let store = PadStore.shared
     func applicationDidFinishLaunching(_ notification: Notification) {
         let size = CalendarSize.saved
@@ -86,6 +87,8 @@ private enum CalendarSize: Int, CaseIterable {
         }
         action("Today", #selector(today), "t")
         action("Go to Date…", #selector(jump), "l")
+        action("Find a Date…", #selector(findDate), "f")
+        action("Convert Lunar Date…", #selector(convertDate))
         let themes = NSMenu(title: "Theme")
         themes.delegate = self
         for theme in DailyTheme.allCases {
@@ -271,6 +274,32 @@ private enum CalendarSize: Int, CaseIterable {
         if theme == .moon { MoonLocation.shared.refresh() }
         WidgetCenter.shared.reloadTimelines(ofKind: "TungShingDailyWidget")
     }
+
+    @objc private func findDate() { openTool(.activitySearch) }
+
+    @objc private func convertDate() { openTool(.lunarConverter) }
+
+    private func openTool(_ tool: CalendarTool) {
+        toolWindow?.close()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 430, height: tool == .activitySearch ? 620 : 540),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.title = tool.title
+        window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 340, height: 320)
+        window.contentView = NSHostingView(rootView: CalendarToolView(tool: tool, theme: store.theme, dateLabel: store.top.label) {
+            [weak window] in window?.close()
+        } showDay: { [weak self, weak window] label in
+            self?.store.browse(label)
+            window?.close()
+            self?.showPad()
+        })
+        toolWindow = window
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
     @objc private func jump() {
         if let window = jumpWindow { window.close() }
         let window = NSWindow(contentRect: .init(x: 0,y: 0,width: 280,height: 110), styleMask: [.titled,.closable], backing: .buffered, defer: false)

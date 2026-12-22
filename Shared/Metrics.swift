@@ -16,7 +16,8 @@ nonisolated enum Metrics {
     /// Page-local y of the tear line (the paper above this stays under the staples).
     static let tearY: CGFloat = 20
     static let blockTopPad: CGFloat = 26
-    static let windowW: CGFloat = 480
+    // Leave room for either corner of the hanging page at 150% scale.
+    static let windowW: CGFloat = 660
     static let windowH: CGFloat = 690
     /// Fraction of the page (from the bottom) that responds to the tear gesture —
     /// everything below the binding; the binding and exposed backing board move the Mac window.

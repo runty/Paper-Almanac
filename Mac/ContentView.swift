@@ -48,7 +48,7 @@ struct ContentView: View {
         .accessibilityValue(store.top.label)
         .accessibilityAction(named: "Tear to next day") { store.tear() }
         .accessibilityAction(named: "Today") { store.today() }
-        .activityListActions(store: store, enabled: store.theme.offersActivityLists)
+        .activityListActions(store: store, enabled: store.theme.showsActivityLists(calendarLayout: store.calendarLayout))
         .activityLists(store: store, theme: store.theme)
     }
 
@@ -78,8 +78,7 @@ struct ContentView: View {
                 .padding(.top, Metrics.pageTopInset)
 
             DesktopTearSheet(store: store, scale: pageScale)
-                .id(DesktopTearSheet.Identity(day: store.top.label, theme: store.theme,
-                                              calendarLayout: store.calendarLayout, scale: pageScale))
+                .id(DesktopTearSheet.Identity(day: store.top.label, theme: store.theme))
                 .padding(.top, Metrics.pageTopInset)
 
             if store.tornCount > 0 {

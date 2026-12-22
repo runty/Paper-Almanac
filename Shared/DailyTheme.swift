@@ -55,7 +55,13 @@ enum DailyTheme: String, CaseIterable, Identifiable {
 
     var blockTopPad: CGFloat { self == .kinun ? Kinun.headerHeight + 2 : Metrics.blockTopPad }
 
-    var offersActivityLists: Bool { self != .tsukigoyomi && self != .fuji && self != .moon && self != .kinun && self != .nihon && self != .illyeok && self != .lichViet }
+    func showsActivityLists(calendarLayout: Bool) -> Bool {
+        switch self {
+        case .tungShing, .editorialDay, .twinPillars: true
+        case .showa, .koyomi, .tongsheng, .huangli: !calendarLayout
+        default: false
+        }
+    }
 
     var widgetPaper: Color {
         if self == .tsukigoyomi { return TsukigoyomiFace.paper }

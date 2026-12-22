@@ -1,18 +1,62 @@
+import CoreGraphics
 import Foundation
 import simd
 
-/// A brittle perforation under displacement control. Only the two exposed tips
-/// can fail. Work spent separating a bridge can't be spent again by holding
-/// still or reversing the same stroke. The seam survives putting the sheet down.
-struct PaperSeam {
-    static let count = 60
-    private(set) var left = 0
-    private(set) var right = 0
-    var broken: Int { left + right }
-    var detached: Bool { broken == Self.count }
+/// Equilibrium of a leaf suspended by the surviving part of the perforation.
+/// Coordinates are page points, with the origin at the unrotated top left.
+struct PaperHang {
+    let leftTip, rightTip, pivot, angle: CGFloat
+    static let bendDepth: CGFloat = 145
 
-    fileprivate mutating func breakBridge(fromLeft: Bool) {
-        if fromLeft { left += 1 } else { right += 1 }
+    init(_ seam: PaperSeam) {
+        let bridge = Metrics.pageW / CGFloat(PaperSeam.count)
+        leftTip = bridge * CGFloat(seam.left)
+        rightTip = Metrics.pageW - bridge * CGFloat(seam.right)
+        pivot = seam.right > seam.left ? rightTip : leftTip
+        // Torque is proportional to the offset of the centre of mass from
+        // the support centre. A wide attachment resists turning.
+        let free = CGFloat(seam.broken) / CGFloat(PaperSeam.count)
+        let lever = (Metrics.pageW - leftTip - rightTip) / (Metrics.pageH - Metrics.tearY)
+        angle = atan(lever) * 0.42 * free * sqrt(free)
+    }
+
+    var rotation: CGAffineTransform {
+        CGAffineTransform(translationX: pivot, y: Metrics.tearY)
+            .rotated(by: angle).translatedBy(x: -pivot, y: -Metrics.tearY)
+    }
+
+    /// Counter-bend the top of the sheet along the attached span. Each
+    /// unsupported end also droops under its own weight, even on a symmetric tear.
+    func bend(at x: CGFloat) -> CGFloat {
+        let distance = max(0, leftTip - x, x - rightTip)
+        let droop = 0.018 * distance + 7 * distance * distance / (10_000 + distance * distance)
+        let counterTurn = (pivot - x) * tan(angle)
+        // Round the transition from clamped to free over the first few millimetres.
+        let resistance = counterTurn < 0 ? exp(-distance / 18) : 1
+        return counterTurn * resistance + droop
+    }
+
+    func position(_ point: CGPoint) -> CGPoint {
+        let weight = max(0, 1 - (point.y - Metrics.tearY) / Self.bendDepth)
+        let y = point.y + weight * bend(at: point.x)
+        return CGPoint(x: point.x, y: y).applying(rotation)
+    }
+
+    func materialPoint(_ point: CGPoint) -> CGPoint {
+        var p = point.applying(rotation.inverted())
+        let bend = bend(at: p.x)
+        let depth = Self.bendDepth
+        p.y -= max(0, depth + Metrics.tearY - p.y) * bend / (depth - bend)
+        return p
+    }
+
+    func contains(_ point: CGPoint) -> Bool {
+        let local = materialPoint(point)
+        return (0...Metrics.pageW).contains(local.x) && (Metrics.tearY...Metrics.pageH).contains(local.y)
+    }
+
+    var bounds: CGRect {
+        CGRect(x: 0, y: Metrics.tearY, width: Metrics.pageW, height: Metrics.pageH - Metrics.tearY).applying(rotation)
     }
 }
 
@@ -22,6 +66,7 @@ struct PaperSeam {
 struct PaperPull {
     let grab: SIMD2<Float>
     private(set) var seam: PaperSeam
+    private(set) var attachedSeam: PaperSeam
     private(set) var delta = SIMD2<Float>.zero
     private let strength: [Float]
     private var spent: Float = 0
@@ -29,6 +74,7 @@ struct PaperPull {
     init(at point: CGPoint, seed: UInt64, seam: PaperSeam = PaperSeam()) {
         grab = SIMD2(Float(point.x), max(Float(point.y), Float(Metrics.tearY) + 6))
         self.seam = seam
+        attachedSeam = seam
         var rng = SeededRandom(seed: seed)
         strength = (0..<PaperSeam.count).map { _ in rng.range(0.68...1.32) }
     }
@@ -56,7 +102,10 @@ struct PaperPull {
             let cost = (1.1 + 1.35 * remaining) * strength[fromLeft ? l : r]
             guard available >= spent + cost else { break }
             spent += cost
+            let previous = seam
             seam.breakBridge(fromLeft: fromLeft)
+            // Keep the last attached shape in case a fully loaded gesture is cancelled.
+            attachedSeam = seam.detached ? previous : seam
         }
     }
 }
@@ -69,6 +118,7 @@ final class PaperDynamics {
     static let columns = 21, rows = 27
     static let dt: Float = 1 / 120
     static let eye: Float = 1800
+    private static let bendResistance: Float = 0.0675
     private static let width = Float(Metrics.pageW), height = Float(Metrics.pageH)
     private static let top = Float(Metrics.tearY)
     private static let dx = width / Float(columns - 1), dy = (height - top) / Float(rows - 1)
@@ -111,6 +161,9 @@ final class PaperDynamics {
     private var previous = rest
     private var inverseMass = [Float](repeating: 1, count: rest.count)
     private let grab: SIMD2<Float>
+    private let initialHang: PaperHang
+    private var resting = rest
+    private var settleSteps = 0
     private var heldPatch = [(index: Int, weight: Float)]()
     private var targets = rest
     private var follow = SIMD2<Float>.zero
@@ -124,6 +177,12 @@ final class PaperDynamics {
 
     init(pull: PaperPull) {
         grab = pull.grab
+        initialHang = PaperHang(pull.seam)
+        if pull.seam.broken > 0 {
+            resting = Self.hangingMesh(initialHang)
+            positions = resting
+            previous = resting
+        }
         left = pull.seam.left
         right = pull.seam.right
         for (i, r) in Self.rest.enumerated() {
@@ -135,7 +194,17 @@ final class PaperDynamics {
         }
     }
 
-    func settle() { settling = true }
+    private static func hangingMesh(_ hang: PaperHang) -> [V] {
+        rest.map { vertex in
+            let point = hang.position(CGPoint(x: CGFloat(vertex.x), y: CGFloat(vertex.y)))
+            return V(Float(point.x), Float(point.y), 0)
+        }
+    }
+
+    func settle(on seam: PaperSeam = PaperSeam()) {
+        settling = true
+        resting = seam.broken == 0 ? Self.rest : Self.hangingMesh(PaperHang(seam))
+    }
     func release(_ velocity: CGSize) {
         impulse = SIMD2(Float(velocity.width), Float(velocity.height))
     }
@@ -171,7 +240,8 @@ final class PaperDynamics {
         let axis = SIMD2(side * inward, -upward) / max(lift, 0.001)
         let angle = 2.60 * (1 - expf(-lift / 74))
         let height = min(span * 0.72, 30 * (1 - expf(-distance / 32)) + 60 * (1 - expf(-lift / 64)))
-        let screen = grab + delta
+        let start = initialHang.position(CGPoint(x: CGFloat(grab.x), y: CGFloat(grab.y)))
+        let screen = SIMD2(Float(start.x), Float(start.y)) + delta
         let center = SIMD2(Self.width, Self.height) * 0.5
         let xy = screen + (center - screen) * (height / Self.eye)
         var goal = V(xy.x, xy.y, height)
@@ -187,15 +257,18 @@ final class PaperDynamics {
             }
         }
         let turn = V(axis.x * (cosf(angle)-1), axis.y * (cosf(angle)-1), -sinf(angle))
+        let c = Float(cos(initialHang.angle)), s = Float(sin(initialHang.angle))
         for (i, _) in heldPatch {
             let r = Self.rest[i]
             let offset = SIMD2(r.x, r.y) - grab
-            let rotated = goal + V(offset.x, offset.y, 0) + turn * simd_dot(axis, offset)
+            let twisted = V(c * offset.x - s * offset.y, s * offset.x + c * offset.y, 0)
+            let rotated = goal + twisted + turn * simd_dot(axis, offset)
             targets[i] = V(rotated.x, rotated.y, max(0, rotated.z))
         }
     }
 
     func step(_ pull: PaperPull) {
+        guard !settled else { return }
         let dt = Self.dt
         updatePins(pull.seam)
         let attached = firstPin <= lastPin
@@ -239,7 +312,7 @@ final class PaperDynamics {
                 let speed = simd_dot(v, normal)
                 v -= normal * speed * min(0.65, abs(speed) * 0.009)
             } else if settling {
-                force = (Self.rest[i] - p) * 155
+                force = (resting[i] - p) * 155
             } else if attached {
                 // The hand draws the loose edge off the backing at the crack tip.
                 let free = max(0, Float(max(firstPin - i % w, i % w - lastPin))) / Float(w-1)
@@ -264,7 +337,7 @@ final class PaperDynamics {
             // three particles to preserve linear and angular momentum.
             for b in Self.bends {
                 let m = b.mid, a = m-b.step, c = m+b.step
-                let correction = (positions[a] + positions[c] - 2 * positions[m]) * 0.061
+                let correction = (positions[a] + positions[c] - 2 * positions[m]) * Self.bendResistance
                 positions[a] -= correction * inverseMass[a]
                 positions[m] += correction * (2 * inverseMass[m])
                 positions[c] -= correction * inverseMass[c]
@@ -282,8 +355,18 @@ final class PaperDynamics {
         }
         if settling {
             var error: Float = 0
-            for i in positions.indices { error = max(error, simd_distance_squared(positions[i], Self.rest[i])) }
-            settled = error < 0.25
+            settleSteps += 1
+            // Fade residual spring error into the stationary mesh. Firm pins
+            // otherwise keep trying to straighten the bend at the binding.
+            let blend = min(1, max(0, Float(settleSteps - 36) / 60))
+            for i in positions.indices {
+                positions[i] += (resting[i] - positions[i]) * (blend * blend)
+                error = max(error, simd_distance_squared(positions[i], resting[i]))
+            }
+            if error < 0.01 {
+                positions = resting
+                settled = true
+            }
         }
         if falling { minY = positions.reduce(Float.infinity) { min($0, $1.y) } }
     }

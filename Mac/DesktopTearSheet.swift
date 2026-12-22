@@ -4,8 +4,6 @@ struct DesktopTearSheet: View {
     struct Identity: Hashable {
         let day: String
         let theme: DailyTheme
-        let calendarLayout: Bool
-        let scale: CGFloat
     }
 
     @ObservedObject var store: PadStore
@@ -13,7 +11,8 @@ struct DesktopTearSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @State private var scene: MetalPaperScene?
     @State private var grip: PaperGrip?
-    @State private var seam = PaperSeam()
+    private var seam: PaperSeam { store.seam }
+    @State private var consumesDrag = false
     @GestureState private var gestureActive = false
 
     private var face: SheetView {
@@ -21,15 +20,10 @@ struct DesktopTearSheet: View {
     }
 
     var body: some View {
-        ZStack {
-            face.opacity(scene == nil ? 1 : 0)
-            if scene != nil {
-                // The fixed half of the perforation stays under the binding.
-                face.mask(StubShape(seed: tearSeed(for: store.tornCount)))
-                    .allowsHitTesting(false).accessibilityHidden(true)
-            }
+        PaperLeafSurface(seed: tearSeed(for: store.tornCount), seam: seam, stock: store.theme.widgetPaper, simulating: scene != nil) {
+            face
         }
-        .contentShape(Rectangle())
+        .contentShape(PaperHitShape(seam: seam))
         .simultaneousGesture(drag)
         .onContinuousHover { phase in
             if case .active(let point) = phase, canGrab(point) {
@@ -37,52 +31,73 @@ struct DesktopTearSheet: View {
             } else { NSCursor.arrow.set() }
         }
         .onAppear { if !reducedMotion { MetalPaperScene.prepare() } }
-        .onChange(of: gestureActive) { if !gestureActive && grip != nil { settle() } }
-        .onChange(of: reducedMotion) { cancel() }
-        .onDisappear { cancel() }
+        .onChange(of: gestureActive) {
+            if !gestureActive {
+                if grip != nil { settle() }
+                consumesDrag = false
+            }
+        }
+        .onChange(of: reducedMotion) { cancelInteraction() }
+        .onChange(of: store.tornCount) { cancelInteraction() }
+        .onChange(of: scale) { cancelInteraction() }
+        .onChange(of: store.calendarLayout) { cancelInteraction() }
+        .onDisappear { cancelInteraction() }
     }
 
-    private func canGrab(_ point: CGPoint) -> Bool { point.y >= Metrics.pageH * (1 - Metrics.tearZone) }
+    private func canGrab(_ point: CGPoint) -> Bool {
+        let pose = PaperHang(seam)
+        return pose.contains(point) && pose.materialPoint(point).y >= Metrics.pageH * (1 - Metrics.tearZone)
+    }
 
     private var drag: some Gesture {
         DragGesture(minimumDistance: 4)
             .updating($gestureActive) { _, active, _ in active = true }
             .onChanged { value in
-                guard store.canTear, canGrab(value.startLocation) else { return }
+                guard !consumesDrag, store.canTear else { return }
                 if grip == nil {
-                    cancel()
+                    guard canGrab(value.startLocation) else { return }
+                    clearScene()
                     let seed = tearSeed(for: store.tornCount)
-                    let handle = PaperGrip(at: value.startLocation, seed: seed, seam: seam)
+                    let handle = PaperGrip(at: value.startLocation, sheetNumber: store.tornCount, seam: seam)
                     grip = handle
-                    if !reducedMotion, let image = Snapshot.cgImage(of: face, scale: 2 * scale) {
+                    if !reducedMotion, let image = Snapshot.cgImage(of: LoosePaper(seed: seed) { face }, scale: 2 * scale) {
                         scene = MetalPaperScene(image: image, seed: seed, grip: handle, scale: scale, theme: store.theme)
                     }
                     NSCursor.closedHand.set()
                 }
-                grip?.move(value.translation)
+                if let grip { move(grip, by: value.translation) }
             }
             .onEnded { value in
                 guard let grip else { return }
                 NSCursor.openHand.set()
-                grip.move(value.translation)
+                move(grip, by: value.translation)
                 guard store.canTear, grip.pull.seam.detached else { settle(); return }
                 self.grip = nil
                 scene?.drop(velocity: value.velocity)
                 scene = nil // The display link owns the falling sheet.
-                store.tear()
+                store.tear(onSheet: grip.sheetNumber)
             }
     }
 
+    private func move(_ grip: PaperGrip, by translation: CGSize) {
+        grip.move(translation)
+        if seam != grip.pull.attachedSeam { store.recordTear(grip.pull.attachedSeam, onSheet: grip.sheetNumber) }
+    }
+
     private func settle() {
-        if let partial = grip?.pull.seam, !partial.detached { seam = partial }
         grip = nil
         NSCursor.openHand.set()
         scene?.settle { scene = nil }
     }
 
-    private func cancel() {
+    private func cancelInteraction() {
+        if gestureActive { consumesDrag = true }
         if grip != nil { NSCursor.arrow.set() }
         grip = nil
+        clearScene()
+    }
+
+    private func clearScene() {
         scene?.close()
         scene = nil
     }

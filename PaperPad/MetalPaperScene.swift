@@ -5,12 +5,15 @@ import OSLog
 /// One grip per gesture, shared by the renderer and the release decision.
 /// Reduce Motion and a missing Metal device use exactly the same perforation.
 @MainActor final class PaperGrip {
+    let sheetNumber: Int
     private(set) var pull: PaperPull
     private var lastTick: CFTimeInterval = 0
     private var sounded: Int
 
-    init(at point: CGPoint, seed: UInt64, seam: PaperSeam) {
-        pull = PaperPull(at: point, seed: seed, seam: seam)
+    init(at point: CGPoint, sheetNumber: Int, seam: PaperSeam) {
+        self.sheetNumber = sheetNumber
+        let material = PaperHang(seam).materialPoint(point)
+        pull = PaperPull(at: material, seed: tearSeed(for: sheetNumber), seam: seam)
         sounded = seam.broken
         Haptics.prepare()
         TearSound.shared.prepare()
@@ -41,6 +44,10 @@ private struct PaperFrame {
     var grid: SIMD4<UInt32>
     var light: SIMD4<Float>
     var stock: SIMD4<Float>
+    var header: SIMD4<Float>
+    var torn = SIMD2<Float>.zero
+    var contact = PaperLighting.contact
+    var ambient = PaperLighting.movingAmbient
 }
 
 private enum PaperMetalError: Error { case unavailable }
@@ -113,7 +120,7 @@ private typealias TransparentPaperView = MTKView
     private let grip: PaperGrip
     private let sheet: PaperDynamics
     private let edge: MTLBuffer
-    private let ink, depths: MTLTexture
+    private let ink, depths, header: MTLTexture
     private let buffers: [MTLBuffer]
     private var slot = 0
     private let available = DispatchSemaphore(value: 3)
@@ -123,6 +130,17 @@ private typealias TransparentPaperView = MTKView
     #if os(macOS)
     private var fallback: Timer?
     private var lastRefresh: CFTimeInterval = 0
+    #else
+    private var lastSubmission: CFTimeInterval = 0
+
+    // UIKit may be delivering drag events while the display link is stalled.
+    // Drive a missed tick from input and retire an unresponsive surface so
+    // it cannot cover the live SwiftUI page with its last frame.
+    func refreshForTouch() -> Bool {
+        let now = CACurrentMediaTime()
+        if now - lastTime > 1.0 / 30 { tick() }
+        return now - lastSubmission < 0.25
+    }
     #endif
     private var frame: PaperFrame
     private var lastTime: CFTimeInterval = 0
@@ -153,15 +171,21 @@ private typealias TransparentPaperView = MTKView
 
     init?(image: CGImage, seed: UInt64, grip: PaperGrip, scale: CGFloat,
           canvas: CGSize, sheetOrigin: CGPoint, theme: DailyTheme) {
+        let strip = PaperHeader(theme: theme, seed: seed, tornCount: grip.sheetNumber)
+        let bounds = PaperHeader.rect
         guard let metal = PaperPipelines.shared,
+              let fixed = Snapshot.cgImage(of: strip, scale: CGFloat(image.width) / Metrics.pageW),
+              let header = Self.printTexture(fixed, device: metal.device),
               let ink = Self.printTexture(image, device: metal.device),
               let command = metal.queue.makeCommandBuffer(),
               let blit = command.makeBlitCommandEncoder() else { return nil }
+        blit.generateMipmaps(for: header)
         blit.generateMipmaps(for: ink)
         blit.endEncoding()
         command.commit()
         self.metal = metal
         self.ink = ink
+        self.header = header
         self.grip = grip
         sheet = PaperDynamics(pull: grip.pull)
         let length = sheet.positions.count * MemoryLayout<SIMD3<Float>>.stride
@@ -193,7 +217,8 @@ private typealias TransparentPaperView = MTKView
                            page: .init(Float(Metrics.pageW),Float(Metrics.pageH),Float(scale),Float(Metrics.tearY)),
                            grid: .init(UInt32(PaperDynamics.columns),UInt32(PaperDynamics.rows),
                                        UInt32(metal.subdivisions.x),UInt32(metal.subdivisions.y)),
-                           light: .init(0,0,640,PaperDynamics.eye), stock: .init(stock,1))
+                           light: .init(0,0,640,PaperDynamics.eye), stock: .init(stock,1),
+                           header: .init(Float(bounds.minX), Float(bounds.minY), Float(bounds.width), Float(bounds.height)))
         super.init()
         view.isPaused = true
         view.enableSetNeedsDisplay = false
@@ -233,7 +258,7 @@ private typealias TransparentPaperView = MTKView
     }
 
     func settle(completion: @escaping () -> Void) {
-        sheet.settle()
+        sheet.settle(on: grip.pull.attachedSeam)
         endTime = CACurrentMediaTime() + 1.6
         onSettled = completion
     }
@@ -273,17 +298,18 @@ private typealias TransparentPaperView = MTKView
 
     @objc private func tick() {
         let now = CACurrentMediaTime()
-        if let endTime, now >= endTime { close(); return }
+        if sheet.settled || now >= (endTime ?? .infinity) { close(); return }
         // Carry fractional steps across refreshes (60/80/90/120 Hz). Bound
         // catch-up after a stall rather than integrating one large time step.
         let dt = Double(PaperDynamics.dt)
         remainder = min(5 * dt, remainder + now - lastTime)
         lastTime = now
-        while remainder >= dt {
+        while remainder >= dt && !sheet.settled {
             sheet.step(grip.pull)
             remainder -= dt
         }
-        if sheet.settled || (sheet.falling && frame.viewport.w + (sheet.minY-25)*frame.page.z > frame.viewport.y) {
+        // Submit the final hanging pose before handing the leaf back to SwiftUI.
+        if sheet.falling && frame.viewport.w + (sheet.minY-25)*frame.page.z > frame.viewport.y {
             close()
             return
         }
@@ -310,6 +336,8 @@ private typealias TransparentPaperView = MTKView
         }
         frame.light.x = floor((low.x + high.x - frame.light.z) * 0.5)
         frame.light.y = floor((low.y + high.y - frame.light.z) * 0.5)
+        let seam = sheet.settling ? grip.pull.attachedSeam : grip.pull.seam
+        frame.torn = SIMD2(Float(seam.left), Float(seam.right)) * (frame.page.x / Float(PaperSeam.count))
         let size = MemoryLayout<PaperFrame>.stride
         func surface(_ draw: MTLRenderCommandEncoder, shadow: Bool) {
             draw.setRenderPipelineState(shadow ? metal.shadow : metal.render)
@@ -334,16 +362,21 @@ private typealias TransparentPaperView = MTKView
             draw.endEncoding()
         }
         if let draw = command.makeRenderCommandEncoder(descriptor: pass) {
-            draw.setRenderPipelineState(metal.receiver)
-            draw.setVertexBytes(&frame, length: size, index: 2)
             draw.setFragmentBytes(&frame, length: size, index: 0)
             draw.setFragmentTexture(ink, index: 0)
             draw.setFragmentTexture(depths, index: 1)
-            draw.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            draw.setFragmentTexture(header, index: 2)
+            // The sheet writes depth first. Only its exposed surroundings need
+            // the lower layer's filtered cast shadow.
             surface(draw, shadow: false)
+            draw.setRenderPipelineState(metal.receiver)
+            draw.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             draw.endEncoding()
         }
         command.present(drawable)
         command.commit()
+        #if os(iOS)
+        lastSubmission = CACurrentMediaTime()
+        #endif
     }
 }

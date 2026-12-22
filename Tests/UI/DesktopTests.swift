@@ -157,7 +157,10 @@ final class DesktopTests: XCTestCase {
         column.click()
         XCTAssertTrue(app.staticTexts["忌 · Avoid"].waitForExistence(timeout: 5))
         app.buttons["Done"].click()
-        column.click(forDuration: 0.2, thenDragTo: column.withOffset(CGVector(dx: 12, dy: 210)), withVelocity: .slow, thenHoldForDuration: 0.25)
+        XCTAssertTrue(app.buttons["Done"].waitForNonExistence(timeout: 4))
+        // At 150%, 210 screen points leave the last two bridges attached on this sheet.
+        let fullTear = column.withOffset(CGVector(dx: 12, dy: 160 * 1.5))
+        column.click(forDuration: 0.2, thenDragTo: fullTear, withVelocity: .slow, thenHoldForDuration: 0.25)
         XCTAssertTrue(app.descendants(matching: .any)["daily-sheet-2026-11-01"].waitForExistence(timeout: 5))
     }
 
@@ -193,14 +196,18 @@ final class DesktopTests: XCTestCase {
         let current = app.descendants(matching: .any)["daily-sheet-2026-10-31"]
         XCTAssertTrue(current.waitForExistence(timeout: 8))
         let pad = app.windows["Paper Almanac"]
-        let scale = (pad.frame.width - 180) / 300
+        let scale = (pad.frame.width - 360) / 300
         let grip = pad.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
             .withOffset(CGVector(dx: -135 * scale, dy: 405 * scale))
-        for travel in [60, 90, -345] {
+        for travel in [60, 90] {
             grip.click(forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 0, dy: CGFloat(travel) * scale)))
             XCTAssertTrue(current.exists)
         }
-        grip.click(forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 195 * scale, dy: -130 * scale)), withVelocity: .slow, thenHoldForDuration: 0.25)
+        // The left corner swings right after the two partial pulls.
+        let hanging = grip.withOffset(CGVector(dx: 60 * scale, dy: 0))
+        hanging.click(forDuration: 0.1, thenDragTo: hanging.withOffset(CGVector(dx: 0, dy: -345 * scale)))
+        XCTAssertTrue(current.exists)
+        hanging.click(forDuration: 0.1, thenDragTo: hanging.withOffset(CGVector(dx: 195 * scale, dy: -130 * scale)), withVelocity: .slow, thenHoldForDuration: 0.25)
         XCTAssertTrue(app.descendants(matching: .any)["daily-sheet-2026-11-01"].waitForExistence(timeout: 5))
     }
 
@@ -237,5 +244,65 @@ final class DesktopTests: XCTestCase {
         status.click()
         status.menuItems["Today"].click()
         XCTAssertTrue(sheet(0).waitForExistence(timeout: 5))
+    }
+}
+
+extension DesktopTests {
+    @MainActor func testPartialTearCanResumeFromTheOtherCorner() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-print.theme", "tungShing", "-desktopCalendarSize", "100"]
+        app.launch()
+        app.open(URL(string: "tungshingdaily://day/2026-11-06")!)
+        let current = app.descendants(matching: .any)["daily-sheet-2026-11-06"]
+        XCTAssertTrue(current.waitForExistence(timeout: 8))
+        let pad = app.windows["Paper Almanac"]
+        let top = pad.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+        func pull(_ x: CGFloat, _ distance: CGFloat) {
+            let corner = top.withOffset(CGVector(dx: x, dy: 305))
+            corner.click(forDuration: 0.1, thenDragTo: corner.withOffset(CGVector(dx: 0, dy: distance)),
+                         withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        pull(125, 110)
+        XCTAssertTrue(current.exists)
+        app.terminate()
+        app.launch()
+        app.open(URL(string: "tungshingdaily://day/2026-11-06")!)
+        XCTAssertTrue(current.waitForExistence(timeout: 8))
+        // The overhanging left edge lies outside the original 300-point pad.
+        // Neither tug by itself would be enough to detach an intact leaf.
+        pull(-156, 95)
+        XCTAssertTrue(app.descendants(matching: .any)["daily-sheet-2026-11-07"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testActivitySearchAndLunarConverter() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-print.theme", "tongsheng", "-print.himekuriCalendar", "NO",
+                               "-pad.heldCivilDay", "2026-11-06", "-desktopCalendarSize", "130"]
+        app.launch()
+        let pad = app.windows["Paper Almanac"]
+        XCTAssertTrue(pad.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["find-activity"].exists)
+        let status = app.statusItems["Paper Almanac"]
+        status.click()
+        status.menuItems["Find a Date…"].click()
+        let engagement = app.buttons["activity-纳采"]
+        XCTAssertTrue(engagement.waitForExistence(timeout: 6))
+        engagement.click()
+        let day = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "result-2026-11-")).firstMatch
+        XCTAssertTrue(day.waitForExistence(timeout: 6))
+        let proof = XCTAttachment(screenshot: app.windows["Find a date"].screenshot())
+        proof.name = "Tong Sheng dates"
+        proof.lifetime = .keepAlways
+        add(proof)
+        let label = String(day.identifier.dropFirst("result-".count))
+        day.click()
+        XCTAssertTrue(app.descendants(matching: .any)["daily-sheet-" + label].waitForExistence(timeout: 6))
+        status.click()
+        status.menuItems["Convert Lunar Date…"].click()
+        XCTAssertTrue(app.descendants(matching: .any)["gregorian-" + label].waitForExistence(timeout: 5))
+        app.buttons["Show on calendar"].click()
+        XCTAssertTrue(app.windows["Convert lunar date"].waitForNonExistence(timeout: 5))
     }
 }

@@ -1,12 +1,45 @@
 #include <metal_stdlib>
 using namespace metal;
 
+// Invert the same bend used for the simulation's hanging mesh. A sample
+// per point keeps the shape of the two free ends identical in both views.
+[[ stitchable ]] float2 paperDrape(float2 position, device const float *bend, int count,
+                                   float top, float depth) {
+    float x = clamp(position.x, 0.f, float(count - 1));
+    int i = min(int(x), count - 2);
+    float offset = mix(bend[i], bend[i+1], x-i);
+    position.y -= max(0.f, depth + top - position.y) * offset / (depth - offset);
+    return position;
+}
+
+// The same fold highlight runs on the resting SwiftUI print and the live
+// mesh. Its four stops are in material space, so they follow the torn edge.
+static half4 curlLight(float2 p, float2 torn, float2 page) {
+    float t = (p.y - page.y - 3.) / 68.;
+    if (t < 0. || t >= 1.) return half4(0);
+    float2 reach = saturate(1. - float2(p.x, page.x-p.x) / max(torn, float2(.001)));
+    float amount = max(reach.x, reach.y);
+    // Each pair is premultiplied white and total opacity.
+    float2 paint = t < .12 ? mix(float2(0,.10), float2(.09), t/.12)
+                 : t < .34 ? mix(float2(.09), float2(0,.045), (t-.12)/.22)
+                           : float2(0,.045) * ((1.-t)/.66);
+    return half4(paint.xxxy * amount);
+}
+
+[[ stitchable ]] half4 paperCurlLight(float2 p, float2 torn, float2 page) {
+    return curlLight(p, torn, page);
+}
+
 struct Frame {
     float4 viewport;    // width, height, page origin in window points
     float4 page;        // width, height, scale, seam y
     uint4 grid;         // simulation columns, rows, render subdivisions x, y
     float4 light;       // shadow map origin, extent in points, eye distance
     float4 stock;       // unprinted paper, alpha
+    float4 header;      // fixed strip bounds in pad coordinates
+    float2 torn;        // free length at the left and right ends
+    float4 contact;     // offset, blur radius, opacity
+    float4 ambient;
 };
 
 // Catmull-Rom patch and analytic tangents. The physics mesh needn't be as
@@ -46,7 +79,9 @@ vertex Surface paperVertex(uint i [[vertex_id]], device const float3 *pos [[buff
     uint column = i % width;
     float2 uv = float2(column, i / width) / (float2(hi)*float2(f.grid.zw));
     float top = edge[column];
-    float y = mix(top, f.page.y, uv.y);
+    // The loose texture includes individual wisps above the nominal edge.
+    // Keep those pixels on the colour pass, and cast from the stock itself.
+    float y = mix(shadow ? top : f.page.w - 2., f.page.y, uv.y);
     float2 grid = float2(uv.x, (y-f.page.w)/(f.page.y-f.page.w))*float2(hi);
     int2 cell = clamp(int2(floor(grid)), int2(0), hi-1);
     float2 t = grid - float2(cell);
@@ -87,6 +122,26 @@ static float blockerGap(depth2d<float> depths, float2 uv, float receiverZ) {
     return depth < 1. ? (.999 - depth)*900. - receiverZ : 0.;
 }
 
+// Filter the projected contour with the two soft shadows used by the resting
+// paper. Comparison sampling keeps the silhouette smooth at sub-texel offsets.
+static float contactShadow(float2 p, depth2d<float> depths, constant Frame &f) {
+    constexpr sampler visibility(coord::normalized, address::clamp_to_edge,
+                                 filter::linear, compare_func::greater);
+    float2 sum = 0.;
+    float angle = 6.283185 * fract(dot(floor(p*3.),float2(.75488,.56984)));
+    float2 direction = float2(cos(angle),sin(angle));
+    for (int i = 0; i < 16; ++i) {
+        float2 delta = direction * sqrt(-2.*log((float(i)+.5)/16.));
+        float2 a = p - f.contact.xy + delta*f.contact.z;
+        float2 b = p - f.ambient.xy + delta*f.ambient.z;
+        sum.x += depths.sample_compare(visibility, (a-f.light.xy)/f.light.z, 1.);
+        sum.y += depths.sample_compare(visibility, (b-f.light.xy)/f.light.z, 1.);
+        direction = float2(-.73737*direction.x-.67549*direction.y,.67549*direction.x-.73737*direction.y);
+    }
+    sum *= float2(f.contact.w, f.ambient.w)/16.;
+    return sum.x + (1.-sum.x)*sum.y;
+}
+
 static float shade(float3 p, float bias, depth2d<float> depths, constant Frame &f) {
     float2 uv = lightUV(p,f);
     float z = blockerGap(depths, uv, p.z);
@@ -97,6 +152,12 @@ static float shade(float3 p, float bias, depth2d<float> depths, constant Frame &
         float2 probe = uv + float2(cos(angle),sin(angle))*(12./f.light.z);
         z = max(z, blockerGap(depths, probe, p.z));
     }
+    // Near contact, use the actual edge instead of a directional projection.
+    // Transition to the area light by height, independent of gesture state.
+    bool receiver = p.z < 0.;
+    if (receiver && z == 0.) return 0.;
+    float lift = smoothstep(2., 14., z);
+    if (receiver && lift == 0.) return contactShadow(p.xy, depths, f);
     float radius = clamp(1.5 + max(z, 0.)*.18, 1.5, 15.);
     float total=0.;
     float rotation = 6.283185 * fract(dot(floor(p.xy*2.),float2(.75488,.56984)));
@@ -107,7 +168,19 @@ static float shade(float3 p, float bias, depth2d<float> depths, constant Frame &
         total += smoothstep(bias,bias+3.,gap) * (1.-.52*smoothstep(10.,190.,gap));
         offset = float2(-.73737*offset.x-.67549*offset.y,.67549*offset.x-.73737*offset.y);
     }
-    return total/16.;
+    if (!receiver) return total/16.;
+    bool onPad = all(p.xy>=0.) && all(p.xy<=f.page.xy);
+    float cast = total/16. * (onPad ? .31 : .145);
+    return lift >= 1. ? cast : mix(contactShadow(p.xy, depths, f), cast, lift);
+}
+
+// The Metal overlay lives above the fixed hardware. Composite its original
+// premultiplied stock and shadows only where the live leaf would obscure it.
+static float4 boundEdge(float2 p, texture2d<float> header, constant Frame &f) {
+    float2 uv = (p-f.header.xy)/f.header.zw;
+    if (any(uv<0.) || any(uv>1.)) return 0.;
+    constexpr sampler fixedSampler(coord::normalized, filter::linear);
+    return header.sample(fixedSampler, uv, level(0));
 }
 
 struct Receiver { float4 clip [[position]]; float2 world; };
@@ -118,28 +191,27 @@ vertex Receiver receiverVertex(uint i [[vertex_id]], constant Frame &f [[buffer(
     return {float4(xy*float2(2,-2)+float2(-1,1),1,1), p};
 }
 fragment half4 receiverFragment(Receiver s [[stage_in]], depth2d<float> depths [[texture(1)]],
-                                constant Frame &f [[buffer(0)]]) {
+                                texture2d<float> header [[texture(2)]], constant Frame &f [[buffer(0)]]) {
     float a = shade(float3(s.world,-2.),0.,depths,f);
-    bool onPad = all(s.world>=0.) && all(s.world<=f.page.xy);
-    return half4(0,0,0,half(a*(onPad ? .31 : .145)));
+    return half4(0,0,0,half(a * (1.-boundEdge(s.world,header,f).a)));
 }
 
 fragment half4 paperFragment(Surface s [[stage_in]], bool front [[front_facing]],
                              texture2d<float> ink [[texture(0)]], depth2d<float> depths [[texture(1)]],
-                             constant Frame &f [[buffer(0)]]) {
+                             texture2d<float> header [[texture(2)]], constant Frame &f [[buffer(0)]]) {
     constexpr sampler printSampler(coord::normalized, address::clamp_to_edge, filter::linear,
                                    mip_filter::linear, max_anisotropy(4));
     float4 texel = ink.sample(printSampler,s.uv);
-    if (texel.a < .45) discard_fragment();
+    if (texel.a < .32) discard_fragment();
+    texel.rgb /= texel.a;
     float3 n = normalize(front ? s.normal : -s.normal);
     float3 l = normalize(float3(-ray,1));
     float diffuse = dot(l,n);
     float occlusion = shade(s.p, 3.+5.*(1.-abs(diffuse)), depths, f);
     float light = (.565+.495*max(0.,diffuse)) * (1.-.31*occlusion);
-    // The binding shades only the first few millimetres of attached paper.
-    light *= 1.-.14*exp(-abs(s.p.y-f.page.w)*.32-s.p.z*.17);
     float3 stock = f.stock.rgb;
-    float3 albedo = front ? texel.rgb : mix(stock,texel.rgb,.095);
+    float4 curl = float4(curlLight(s.uv*f.page.xy, f.torn, f.page.xw));
+    float3 albedo = front ? curl.rgb + texel.rgb*(1.-curl.a) : mix(stock,texel.rgb,.095);
     // Micrograin travels with the sheet. Torn fibers and the grazing edge
     // catch light even when the reverse side is in shade.
     float2 cell = floor(s.uv*f.page.xy*float2(1.7,3.7));
@@ -148,5 +220,7 @@ fragment half4 paperFragment(Surface s [[stage_in]], bool front [[front_facing]]
     float fray = 1.-smoothstep(.18,1.2+grain,s.seam);
     float gleam = .045 * powr(saturate(dot(n,normalize(l+float3(0,0,1)))),28.);
     float3 paper = albedo*light + (.021*grain + .1*rim + gleam*saturate(1.-n.z*n.z)*4.);
-    return half4(half3(mix(paper,stock+.09,.62*fray)),1);
+    paper = mix(paper,stock+.04,.22*fray);
+    float4 edge = boundEdge(s.p.xy, header, f) * (1.-smoothstep(1.,12.,s.p.z));
+    return half4(half3(edge.rgb + (1.-edge.a)*paper),1);
 }

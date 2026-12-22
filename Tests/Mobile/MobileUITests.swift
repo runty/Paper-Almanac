@@ -112,8 +112,10 @@ final class MobileUITests: XCTestCase {
         select("Shōwa Print")
         let page = show("2026-11-11", in: app)
         XCTAssertTrue(page.label.contains("Month calendar"))
+        XCTAssertFalse(app.buttons["find-activity"].exists)
         toggle.tap()
         XCTAssertTrue(page.label.contains("Extend grace"))
+        XCTAssertTrue(app.buttons["find-activity"].exists)
         app.terminate()
         app.launch()
         XCTAssertEqual(toggle.label, "Show Month Calendar")
@@ -431,5 +433,156 @@ final class MobileUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Show"].waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.buttons["Show"].waitForNonExistence(timeout: 5))
+    }
+}
+
+extension MobileUITests {
+    @MainActor private func captureTool(_ name: String, in app: XCUIApplication) {
+        let proof = XCTAttachment(screenshot: app.screenshot())
+        proof.name = name
+        proof.lifetime = .keepAlways
+        add(proof)
+    }
+
+    @MainActor func testActivitySearchOnPrintedCalendar() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-print.theme", "tungShing", "-pad.heldCivilDay", "2026-11-06"]
+        app.launch()
+        let search = app.buttons["find-activity"]
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.tap()
+        let field = app.textFields["activity-query"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        captureTool("Activity index", in: app)
+        field.tap()
+        field.typeText("wedding")
+        app.buttons["activity-嫁娶"].tap()
+        let days = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "result-2026-11-"))
+        XCTAssertTrue(days.firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(days.matching(NSPredicate(format: "label BEGINSWITH %@", "Do,")).firstMatch.exists)
+        XCTAssertTrue(days.matching(NSPredicate(format: "label BEGINSWITH %@", "Avoid,")).firstMatch.exists)
+        captureTool("Wedding dates", in: app)
+        let day = days.firstMatch
+        let date = String(day.identifier.dropFirst("result-".count))
+        day.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["daily-sheet-" + date].waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testFindDatesWithLargeTextAndChangeMonth() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+                               "-print.theme", "huangli", "-print.himekuriCalendar", "NO", "-pad.heldCivilDay", "2026-11-06"]
+        app.launch()
+        app.buttons["find-activity"].tap()
+        XCTAssertTrue(app.buttons["activity-嫁娶"].waitForExistence(timeout: 5))
+        captureTool("Activity index large", in: app)
+        app.buttons["activity-嫁娶"].tap()
+        app.buttons["First month"].tap()
+        app.buttons["January"].tap()
+        let days = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "result-2026-01-"))
+        let day = days.firstMatch
+        XCTAssertTrue(day.waitForExistence(timeout: 8))
+        XCTAssertTrue(day.isHittable)
+        captureTool("Wedding dates large", in: app)
+        let date = String(day.identifier.dropFirst("result-".count))
+        day.tap()
+        XCTAssertTrue(app.buttons[date].waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testConvertLeapMonthAndShowDay() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-print.theme", "moon", "-pad.heldCivilDay", "2033-11-22"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Theme"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["find-activity"].exists)
+        app.buttons["Theme"].tap()
+        app.buttons["convert-lunar-date"].tap()
+        let initial = app.descendants(matching: .any)["gregorian-2033-11-22"]
+        XCTAssertTrue(initial.waitForExistence(timeout: 6))
+        let year = app.descendants(matching: .any)["lunar-year"].firstMatch
+        year.tap()
+        app.buttons["2034"].tap()
+        XCTAssertTrue(initial.waitForNonExistence(timeout: 4))
+        year.tap()
+        app.buttons["2033"].tap()
+        XCTAssertTrue(initial.waitForExistence(timeout: 4))
+        app.descendants(matching: .any)["lunar-month"].firstMatch.tap()
+        app.buttons["Leap 11 · 閏冬月"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["gregorian-2033-12-22"].waitForExistence(timeout: 5))
+        captureTool("Leap month", in: app)
+        app.buttons["Show on calendar"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["daily-sheet-2033-12-22"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testRegrabLooseCornerWithoutReframing() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-print.theme", "tongsheng", "-print.himekuriCalendar", "YES"]
+        app.launch()
+        let page = show("2026-12-23", in: app)
+        let initial = page.frame
+        let unit = initial.width / 310
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: initial.minX, dy: initial.minY))
+        func pull(_ x: CGFloat, _ y: CGFloat, dx: CGFloat = 0, dy: CGFloat) {
+            let start = origin.withOffset(CGVector(dx: x * unit, dy: y * unit))
+            let end = start.withOffset(CGVector(dx: dx * unit, dy: dy * unit))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
+        }
+        func restingPrint(_ name: String) throws -> Data {
+            // Wait for the renderer to give the leaf back to SwiftUI, without
+            // a sheet, navigation or relaunch resetting the interaction.
+            Thread.sleep(forTimeInterval: 1.8)
+            XCTAssertEqual(page.frame, initial, "The stationary pad must keep its size and position")
+            let shot = app.screenshot()
+            let proof = XCTAttachment(screenshot: shot)
+            proof.name = name
+            proof.lifetime = .keepAlways
+            add(proof)
+            let scale = shot.image.scale
+            let center = initial.insetBy(dx: initial.width / 4, dy: initial.height / 4)
+                .applying(CGAffineTransform(scaleX: scale, y: scale))
+            let ink = try XCTUnwrap(shot.image.cgImage?.cropping(to: center))
+            return try XCTUnwrap(UIImage(cgImage: ink).pngData())
+        }
+
+        pull(35, 160, dy: 83)
+        let first = try restingPrint("Partial tear first pull")
+        // Pick up the torn top corner, then grab the overhanging bottom
+        // corner below the pad's original 418-point bottom edge.
+        pull(18, 60, dy: 73)
+        let second = try restingPrint("Partial tear second pull")
+        XCTAssertFalse(first == second, "The print must visibly move on the second pull")
+        pull(105, 423, dx: 130, dy: -95)
+        XCTAssertTrue(app.descendants(matching: .any)["daily-sheet-2026-12-24"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testResumePartialTearFromOppositeCorner() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-print.theme", "tungShing"]
+        app.launch()
+        let page = show("2026-11-06", in: app)
+        func pull(_ side: CGFloat) {
+            let grip = page.coordinate(withNormalizedOffset: CGVector(dx: side, dy: 0.58))
+            let end = page.coordinate(withNormalizedOffset: CGVector(dx: side, dy: 0.82))
+            grip.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        pull(0.1)
+        XCTAssertTrue(page.exists)
+        // Opening and closing a sheet also lets the first pull settle.
+        app.buttons["find-activity"].tap()
+        app.buttons["Close"].tap()
+        XCTAssertTrue(app.buttons["find-activity"].waitForExistence(timeout: 5))
+        captureTool("Partial tear", in: app)
+        app.terminate()
+        app.launch()
+        _ = show("2026-11-06", in: app)
+        captureTool("Reopened tear", in: app)
+        pull(0.9)
+        XCTAssertTrue(app.descendants(matching: .any)["daily-sheet-2026-11-07"].waitForExistence(timeout: 5))
     }
 }

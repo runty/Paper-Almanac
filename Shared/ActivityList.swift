@@ -3,10 +3,17 @@ import SwiftUI
 private struct ActivityListPresenter: ViewModifier {
     @ObservedObject var store: PadStore
     let theme: DailyTheme
+    // Dismissing a Mac popover writes nil back during the same update as Done.
+    private var selection: Binding<ActivityPreference.Side?> {
+        Binding(get: { store.activitySide }, set: { side in
+            if store.activitySide != side { store.activitySide = side }
+        })
+    }
+
     func body(content: Content) -> some View {
         content.environment(\.activityListSelection, $store.activitySide)
             #if os(macOS)
-            .popover(item: $store.activitySide, attachmentAnchor: .point(UnitPoint(x: 0.5, y: 0.56))) { side in
+            .popover(item: selection, attachmentAnchor: .point(UnitPoint(x: 0.5, y: 0.56))) { side in
                 ActivityList(store: store, theme: theme, side: side)
             }
             #else
@@ -21,7 +28,6 @@ private struct ActivityList: View {
     @ObservedObject var store: PadStore
     let theme: DailyTheme
     let side: ActivityPreference.Side
-    @Environment(\.dismiss) private var dismiss
 
     private var ink: Color {
         if theme == .tungShing, let page = store.top.page {
@@ -83,7 +89,7 @@ private struct ActivityList: View {
                     Text(verbatim: store.top.label)
                 }
                 Spacer(minLength: 4)
-                Button("Done") { dismiss() }
+                Button("Done") { store.activitySide = nil }
                     .buttonStyle(.plain)
                     .font(.system(.subheadline, design: design, weight: .semibold))
                     .padding(.horizontal, 6)

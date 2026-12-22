@@ -26,8 +26,7 @@ struct PadStubs: View {
             StubShape(seed: lastSeed)
                 .fill((stock ?? theme.paper).mix(with: theme.edge, by: 0.15))
                 .shadow(color: .black.opacity(0.10), radius: 1.4, y: 1)
-            TearEdgeLine(seed: lastSeed)
-                .stroke(Color.white.opacity(0.5), lineWidth: 0.7)
+            PaperFibres(seed: lastSeed, loose: false)
         }
         .frame(width: Metrics.pageW, height: 36)
         .compositingGroup()
